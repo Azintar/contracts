@@ -5,6 +5,12 @@ const MIGRATION: &[u8] =
     include_bytes!("../../../target/wasm32v1-none/release/mierkhat_migration.wasm");
 
 fn setup(multi_destination: bool) -> (Fixture, Address, Address, MigrationIntent) {
+    setup_with_destination_reserve(multi_destination, 10_000_000_000)
+}
+fn setup_with_destination_reserve(
+    multi_destination: bool,
+    destination_reserve: i128,
+) -> (Fixture, Address, Address, MigrationIntent) {
     let f = fixture(false, multi_destination);
     let e = &f.env;
     e.mock_all_auths();
@@ -67,8 +73,14 @@ fn setup(multi_destination: bool) -> (Fixture, Address, Address, MigrationIntent
     );
     let amounts = assets
         .iter()
-        .map(|_| 10_000_000_000i128)
+        .map(|_| destination_reserve)
         .collect::<std::vec::Vec<_>>();
+    let top_up = destination_reserve.saturating_sub(800_000_000_000);
+    if top_up > 0 {
+        for asset in assets.iter() {
+            token::StellarAssetClient::new(e, &asset).mint(&f.owner, &top_up);
+        }
+    }
     vault::Client::new(e, &destination).deposit(
         &Vec::from_slice(e, &amounts),
         &Vec::from_slice(e, &amounts),
@@ -255,6 +267,66 @@ fn migration_succeeds_at_the_last_valid_time_and_ledger() {
         );
     }
 }
+#[test]
+fn large_destination_reserves_keep_exact_integer_amounts() {
+    // One past the largest integer a host Number represents exactly.
+    let reserve: i128 = 9_007_199_254_740_993;
+    assert!(reserve > (1i128 << 53));
+    let (f, destination, guard, draft) = setup_with_destination_reserve(true, reserve);
+    let e = &f.env;
+    let profile = MigrationClient::new(e, &guard).profile();
+    let assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    assert_eq!(assets.len(), 2);
+    let reserve_before: std::vec::Vec<i128> = assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&destination))
+        .collect();
+    assert_eq!(reserve_before, std::vec![reserve, reserve]);
+    let owner_before: std::vec::Vec<i128> = assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&f.owner))
+        .collect();
+    let guard_before: std::vec::Vec<i128> = assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&guard))
+        .collect();
+    let shares_before = token::Client::new(e, &destination).balance(&f.owner);
+    auth(&f, &guard, &draft);
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    let limiting = core::cmp::min(
+        receipt.converted.get(0).unwrap(),
+        receipt.converted.get(1).unwrap(),
+    );
+    assert!(limiting > 0);
+    assert_eq!(receipt.deposited, vec![e, limiting, limiting]);
+    for (i, asset) in assets.iter().enumerate() {
+        let deposited = receipt.deposited.get(i as u32).unwrap();
+        assert_eq!(
+            token::Client::new(e, asset).balance(&destination),
+            reserve_before[i] + deposited
+        );
+        let index = receipt.refund_assets.first_index_of(asset).unwrap();
+        let refund = receipt.refunds.get(index).unwrap();
+        assert_eq!(
+            token::Client::new(e, asset).balance(&f.owner),
+            owner_before[i] + refund
+        );
+        assert_eq!(
+            token::Client::new(e, asset).balance(&guard),
+            guard_before[i]
+        );
+    }
+    assert!(receipt.destination_shares > 0);
+    assert_eq!(
+        token::Client::new(e, &destination).balance(&f.owner),
+        shares_before + receipt.destination_shares
+    );
+}
+
 #[test]
 fn missing_auth_expiry_and_overspending_are_rejected() {
     let (f, _, guard, draft) = setup(true);
