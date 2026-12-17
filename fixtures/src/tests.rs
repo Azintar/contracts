@@ -1,6 +1,12 @@
 use mierkhat_guard::{AssetRoute, CodePin, Error, ExitIntent, GuardClient, Key, RouteProfile};
 use soroban_sdk::{
-    testutils::{storage::Temporary, Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::{Instance, Temporary},
+        Address as _,
+        Ledger,
+        MockAuth,
+        MockAuthInvoke,
+    },
     token, vec, Address, BytesN, Env, IntoVal, Map, String, Vec,
 };
 
@@ -253,6 +259,51 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
         });
     }
 }
+
+#[test]
+fn extend_life_refreshes_only_instance_storage() {
+    let f = fixture(false, false);
+    let client = GuardClient::new(&f.env, &f.guard);
+    let profile = client.profile();
+    let profile_hash = client.profile_hash();
+
+    let instance_ttl = f
+        .env
+        .as_contract(&f.guard, || f.env.storage().instance().get_ttl());
+    assert!(instance_ttl > 1);
+    f.env
+        .ledger()
+        .with_mut(|ledger| ledger.sequence_number += instance_ttl - 2);
+    let instance_ttl_before = f
+        .env
+        .as_contract(&f.guard, || f.env.storage().instance().get_ttl());
+
+    let unrelated = Key::Used(f.owner.clone(), BytesN::from_array(&f.env, &[8; 32]));
+    f.env.as_contract(&f.guard, || {
+        f.env.storage().temporary().set(&unrelated, &true);
+    });
+    let unrelated_ttl = f
+        .env
+        .as_contract(&f.guard, || f.env.storage().temporary().get_ttl(&unrelated));
+
+    for _ in 0..3 {
+        client.extend_life();
+        let instance_ttl_after = f
+            .env
+            .as_contract(&f.guard, || f.env.storage().instance().get_ttl());
+        assert!(instance_ttl_after > instance_ttl_before);
+        assert_eq!(client.profile(), profile);
+        assert_eq!(client.profile_hash(), profile_hash);
+        f.env.as_contract(&f.guard, || {
+            assert_eq!(f.env.storage().temporary().get(&unrelated), Some(true));
+            assert_eq!(
+                f.env.storage().temporary().get_ttl(&unrelated),
+                unrelated_ttl
+            );
+        });
+    }
+}
+
 #[test]
 fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
     let f = fixture(false, false);
