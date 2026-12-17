@@ -43,6 +43,14 @@ The upstream builder uses exact commits/original locks, rejects modified source 
 
 The compiled-WASM fixture suite (`cargo test --workspace --locked`, defined in [fixtures/src/tests.rs](fixtures/src/tests.rs) and [fixtures/src/tests/](fixtures/src/tests/)) covers one/two-asset exits, settlement as an underlying asset, exact nested authorization, replay/deadlines, intent mutations, donation preservation, donation-funded minimum rejection, whole-state rollback, executable changes and Rust/XDR vectors. Seeding fixtures may use test authorization helpers; guard execution uses explicit owner trees.
 
+### Independent artifact verification
+
+- **Withdrawal guard (`guard/`):** Built via `./scripts/build-guard.sh` (`target/wasm32v1-none/release/mierkhat_guard.wasm`) and verified against `evidence/testnet-fixture.json` (`python3 scripts/verify-artifacts.py`) and `fixtures/src/tests.rs` (`cargo test --workspace --locked`).
+- **Partial migration (`migration/`):** Built alongside the guard via `./scripts/build-guard.sh` (`target/wasm32v1-none/release/mierkhat_migration.wasm`) and verified against `evidence/testnet-migration-routes.json` (`python3 scripts/verify-artifacts.py`) and `fixtures/src/tests/` (`cargo test --workspace --locked`).
+- **Method inventory & toolchain schema:** `python3 scripts/verify-artifacts.py --methods-only`, `python3 scripts/check_toolchain_evidence.py`, and `python3 -B -m unittest discover -s scripts -p "test_*.py"`.
+
+The real-WASM fixture suite proves exact arithmetic, authorization, replay protection (`1008`), minimum-output rollback (`1012`), and deadline-equality rollback (`1003`) against compiled Soroban WASM in a local host environment; it does not replace live testnet cold-restoration or an independent security audit.
+
 ## Repository layout
 
 ```text

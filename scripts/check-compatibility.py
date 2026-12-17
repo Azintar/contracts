@@ -77,6 +77,7 @@ def fetch_bytes(url):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--siblings", type=Path, help="Local independent repositories for offline checks")
+    parser.add_argument("--report", action="store_true", help="Emit structured JSON compatibility report")
     args = parser.parse_args()
     pins = json.loads((ROOT / ".github/compatibility.json").read_text())
     facet = pins["facet"]
@@ -86,11 +87,31 @@ def main():
     def read(name, path):
         check(name in ("frontend", "backend", "contracts"), "Unexpected repository")
         if name == facet:
-            return (ROOT / path).read_bytes()
+            target_file = ROOT / path
+            if not target_file.is_file():
+                raise ValueError(f"Unavailable historical revision or path in {name}@{pins[name]}:{path}")
+            return target_file.read_bytes()
         if args.siblings:
-            return subprocess.check_output(["git", "show", f"{pins[name]}:{path}"], cwd=args.siblings / name)
+            try:
+                return subprocess.check_output(
+                    ["git", "show", f"{pins[name]}:{path}"],
+                    cwd=args.siblings / name,
+                    stderr=subprocess.PIPE,
+                )
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(
+                    f"Unavailable historical revision or path in {name}@{pins[name]}:{path}"
+                ) from exc
         url = f"https://raw.githubusercontent.com/Mierkhat/{name}/{pins[name]}/{path}"
-        return fetch_bytes(url)
+        try:
+            return fetch_bytes(url)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                exc.close()
+                raise ValueError(
+                    f"Unavailable remote revision or path in {name}@{pins[name]}:{path} (HTTP 404)"
+                ) from exc
+            raise
 
     def document(name, path):
         return json.loads(read(name, path))
@@ -128,12 +149,51 @@ def main():
 
     # The packed source tree is deliberately versioned; dependency-only fixes do not rebuild it.
     if args.siblings:
-        sdk_tree = subprocess.check_output(["git", "rev-parse", pins["backend"] + ":sdk"], cwd=args.siblings / "backend", text=True).strip()
+        try:
+            sdk_tree = subprocess.check_output(
+                ["git", "rev-parse", pins["backend"] + ":sdk"],
+                cwd=args.siblings / "backend",
+                text=True,
+                stderr=subprocess.PIPE,
+            ).strip()
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(
+                f"Unavailable historical revision or path in backend@{pins['backend']}:sdk"
+            ) from exc
     else:
         url = "https://api.github.com/repos/Mierkhat/backend/git/trees/" + pins["backend"]
-        tree = json.loads(fetch_bytes(url))["tree"]
+        try:
+            tree = json.loads(fetch_bytes(url))["tree"]
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                exc.close()
+                raise ValueError(
+                    f"Unavailable remote revision in backend@{pins['backend']} (HTTP 404)"
+                ) from exc
+            raise
         sdk_tree = next(t["sha"] for t in tree if t["path"] == "sdk" and t["type"] == "tree")
     check(sdk_tree == manifest["source_sdk_tree"], "SDK source tree differs; repack and update provenance before release")
+    if args.report:
+        report = {
+            "status": "PASS",
+            "pins": {k: pins[k] for k in ("frontend", "backend", "contracts")},
+            "contracts": {
+                "guardWasmHash": guard,
+                "migrationBundles": len(migrations),
+            },
+            "sdk": {
+                "archive": archive,
+                "sha256": manifest["sha256"],
+                "source_sdk_tree": sdk_tree,
+                "abis": ["spec.json", "migration-spec.json"],
+            },
+            "deployments": {
+                "count": len(backend),
+                "frontendMatchesBackend": True,
+            },
+        }
+        print(json.dumps(report, indent=2))
+        return
     print("PASS: immutable sibling revisions, testnet pins, contract evidence, SDK checksum/source tree and both ABIs")
 
 

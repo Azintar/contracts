@@ -38,6 +38,11 @@ jobs:
   application:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      upstream_build: ${{ steps.upstream_build.outcome }}
+      guard_build: ${{ steps.guard_build.outcome }}
+      host_tests: ${{ steps.host_tests.outcome }}
+      artifact_verify: ${{ steps.artifact_verify.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,11 +56,15 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: python3 scripts/build-upstream.py
-      - run: ./scripts/build-guard.sh
-      - run: cargo +1.93.0 test --workspace --locked
+      - id: upstream_build
+        run: python3 scripts/build-upstream.py
+      - id: guard_build
+        run: ./scripts/build-guard.sh
+      - id: host_tests
+        run: cargo +1.93.0 test --workspace --locked
       - run: cargo +1.93.0 fmt --all --check
-      - run: python3 scripts/verify-artifacts.py
+      - id: artifact_verify
+        run: python3 scripts/verify-artifacts.py
       - run: git diff --exit-code -- evidence/upstream-build.json
       - name: Package verified contract artifacts
         if: github.ref == 'refs/heads/main'
@@ -70,7 +79,7 @@ jobs:
           sha256sum mierkhat_guard.wasm mierkhat_migration.wasm upstream-build.json deployed-upstream-build.json SOURCE_COMMIT > SHA256SUMS
       - name: Store verified WASM for deployment review
         if: github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contracts-${{ github.sha }}
           path: artifacts/release/
@@ -83,12 +92,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every validation job
+      - name: Write verification summary and require every validation job
+        if: always()
         env:
           SECURITY: ${{ needs.security.result }}
           COMPATIBILITY: ${{ needs.compatibility.result }}
           APPLICATION: ${{ needs.application.result }}
+          UPSTREAM_BUILD: ${{ needs.application.outputs.upstream_build }}
+          GUARD_BUILD: ${{ needs.application.outputs.guard_build }}
+          HOST_TESTS: ${{ needs.application.outputs.host_tests }}
+          ARTIFACT_VERIFY: ${{ needs.application.outputs.artifact_verify }}
         run: |
-          test "$SECURITY" = success
-          test "$COMPATIBILITY" = success
-          test "$APPLICATION" = success
+          python3 .github/scripts/verify_summary.py \
+            --security "$SECURITY" \
+            --compatibility "$COMPATIBILITY" \
+            --application "$APPLICATION" \
+            --upstream-build "$UPSTREAM_BUILD" \
+            --guard-build "$GUARD_BUILD" \
+            --host-tests "$HOST_TESTS" \
+            --artifact-verify "$ARTIFACT_VERIFY" >> "$GITHUB_STEP_SUMMARY"
