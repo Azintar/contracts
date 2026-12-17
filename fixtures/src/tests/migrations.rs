@@ -209,6 +209,52 @@ fn destination_minimum_failure_reverts_every_ledger_entry() {
 }
 
 #[test]
+fn settlement_deposit_is_counted_once_in_receipt_totals() {
+    let (f, destination, guard, draft) = setup(false);
+    let e = &f.env;
+    assert_eq!(draft.convert_inputs, vec![e, 0]);
+    let owner_before = token::Client::new(e, &f.settlement).balance(&f.owner);
+    let guard_before = token::Client::new(e, &f.settlement).balance(&guard);
+    let destination_before = token::Client::new(e, &f.settlement).balance(&destination);
+    let shares_before = token::Client::new(e, &destination).balance(&f.owner);
+    auth(&f, &guard, &draft);
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    assert_eq!(receipt.destination, destination);
+    assert_eq!(receipt.deposited.len(), 1);
+    assert_eq!(receipt.converted, vec![e, 0]);
+    assert_eq!(
+        receipt
+            .refund_assets
+            .iter()
+            .filter(|asset| *asset == f.settlement)
+            .count(),
+        1
+    );
+    let index = receipt.refund_assets.first_index_of(&f.settlement).unwrap();
+    let refund = receipt.refunds.get(index).unwrap();
+    let deposited = receipt.deposited.get(0).unwrap();
+    assert_eq!(deposited + refund, receipt.received);
+    assert_eq!(deposited, receipt.received);
+    assert_eq!(refund, 0);
+    assert_eq!(
+        token::Client::new(e, &f.settlement).balance(&f.owner),
+        owner_before + refund
+    );
+    assert_eq!(
+        token::Client::new(e, &f.settlement).balance(&guard),
+        guard_before
+    );
+    assert_eq!(
+        token::Client::new(e, &f.settlement).balance(&destination),
+        destination_before + deposited
+    );
+    assert_eq!(
+        token::Client::new(e, &destination).balance(&f.owner),
+        shares_before + receipt.destination_shares
+    );
+}
+
+#[test]
 fn migration_deadlines_are_exclusive_and_rejection_preserves_full_state() {
     for multi in [false, true] {
         for expire_time in [false, true] {
