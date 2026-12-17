@@ -18,6 +18,8 @@ These files contain public observations, never private keys or exact retry envel
 | [upstream-build.json](../evidence/upstream-build.json)                       | Source commits, locks, sizes and SHA-256 provenance                                                                                                               |
 | [toolchain.json](../evidence/toolchain.json)                                 | Tool pins and deployed guard hash                                                                                                                                 |
 
+[Offline evidence checks](EVIDENCE_CHECKS.md) index tested exit routes, report migration headroom, state which network settings apply to a measurement and define restoration outcomes.
+
 The Freighter exit hash is `295cc18416587e0551bb8f98630f593b3c13a4522c1208297ac1ff3559de6c9e`.
 
 The restore confirmed while target entries were live; it does not prove an archived-to-live transition. Horizon lacks contract return metadata, so transaction success alone is not a decoded guard receipt. Positive tests do not replace independent security review. See [remaining gates](RELEASE_STATUS.md).
