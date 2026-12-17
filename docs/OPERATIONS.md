@@ -44,3 +44,28 @@ Before submitting or uploading a replacement testnet profile, complete this dry-
 - [ ] **Artifact hash:** Record the rebuilt `mierkhat_guard.wasm` (and `mierkhat_migration.wasm` if applicable) SHA-256 digests and confirm `python3 scripts/verify-artifacts.py` passes locally.
 - [ ] **Template evidence:** Assemble the nonsecret public evidence fields (`network`, `epoch`, `bundle`, `authFixture.intent`, `receipt`, `rollback` with diagnostic `1012`, and `replayProof` with diagnostic `1008`), excluding all private keys and `.tooling/testnet/` secrets.
 - [ ] **Dry-run boundary:** Confirm zero transactions were broadcast, zero registry pins were pushed, and any unexecuted live testnet step is explicitly marked as not yet reproduced.
+
+## Testing contract lifetime observations
+
+Soroban stores a contract's executable bytecode and its instance/data state under separate ledger entries with independent TTLs, as recorded in [evidence/restoration-readiness.json](../evidence/restoration-readiness.json):
+
+- **`contractCode` entries**: Track the uploaded WASM executable (`liveUntilLedger` `5918408`–`5936617` in `restoration-readiness.json`).
+- **`contractData` entries**: Track the contract instance and persistent storage keys (`liveUntilLedger` `5539170`–`5936617` in `restoration-readiness.json`). Because `earliestExpiryLedger` (`5539171`) can be reached by `contractData` while `contractCode` remains live, inspect both entry kinds separately.
+
+### When to label an archival transition as unverified
+
+- Keep `archivedToLiveTransitionVerified` set to `false` (and label the transition **unverified**) whenever `status` is `"waiting_for_actual_entry_expiry"` or all target entries remain `live`.
+- Extending TTL on live entries, or observing a missing RPC entry without a completed on-chain `RestoreFootprintOp` + follow-up invocation receipt, does **not** prove an archived-to-live restoration transition.
+- You can inspect the checked-in lifetime state offline with:
+
+```sh
+python3 -c '
+import json
+d = json.load(open("evidence/restoration-readiness.json"))
+entries = d["before"]["entries"]
+for kind in ("contractData", "contractCode"):
+    ttls = [e["liveUntilLedger"] for e in entries if e["kind"] == kind]
+    print(kind, "count:", len(ttls), "min_ttl:", min(ttls), "max_ttl:", max(ttls))
+print("status:", d["status"], "archivedToLiveTransitionVerified:", d["archivedToLiveTransitionVerified"])
+'
+```
