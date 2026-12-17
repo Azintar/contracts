@@ -56,9 +56,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.93.0 --profile minimal --component rustfmt
-      - run: cargo +1.93.0 check --locked --lib -p mierkhat-guard -p mierkhat-migration
-      - run: cargo +1.93.0 fmt --all --check
+      - run: python3 -B scripts/record_phase_timings.py --phase dependency_setup -- rustup toolchain install 1.93.0 --profile minimal --component rustfmt
+      - run: python3 -B scripts/record_phase_timings.py --phase build_check -- cargo +1.93.0 check --locked --lib -p mierkhat-guard -p mierkhat-migration
+      - run: python3 -B scripts/record_phase_timings.py --phase format_check -- cargo +1.93.0 fmt --all --check
   pr-description:
     name: PR description
     runs-on: ubuntu-24.04
