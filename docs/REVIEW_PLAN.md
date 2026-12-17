@@ -41,6 +41,17 @@ release remain gates. Self-issued testnet assets and a `reviewed` integration fl
 do not establish yield, partnership or an audit. The hosting account is paused;
 local validation is separate from production availability.
 
+## Host-only readiness checklist for adding a testnet vault profile
+
+Before touching the public testnet, all of the following deterministic host checks must pass and their outputs must be retained:
+
+- [ ] **Upstream & guard builds:** Run `python3 scripts/build-upstream.py` and `./scripts/build-guard.sh`; retain `artifacts/upstream-build.json` and the rebuilt `mierkhat_guard.wasm` / `mierkhat_migration.wasm` SHA-256 digests.
+- [ ] **Workspace & formatting gates:** Run `cargo test --workspace --locked` and `cargo fmt --all --check`; retain the full test summary.
+- [ ] **Artifact, method & toolchain checks:** Run `python3 scripts/verify-artifacts.py` (including `--methods-only` public ABI inventory check) and `python3 scripts/check_toolchain_evidence.py`; retain the verification output.
+- [ ] **Sibling compatibility:** Run `python3 scripts/check-compatibility.py` (and `python3 -B -m unittest discover -s scripts -p "test_*.py"`) to confirm deployment registry parity before any network submission.
+
+Passing these host-only checks establishes local build and invariant readiness only; live testnet acceptance and cold-restoration remain separate network gates.
+
 ## Cold-restoration measurement worksheet
 
 The archived-to-live restoration gate is **not yet reproduced** (target entries in [restoration-readiness.json](../evidence/restoration-readiness.json) were still live at observation time). Use this worksheet when measuring a true cold restoration on testnet:
