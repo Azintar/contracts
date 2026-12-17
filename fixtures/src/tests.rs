@@ -27,6 +27,7 @@ struct Fixture {
     guard: Address,
     profile: RouteProfile,
     intent: ExitIntent,
+    guard_deployment_setup_resources_debug: std::string::String,
 }
 fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
     CodePin {
@@ -165,6 +166,8 @@ fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
         max_ledgers: 64,
     };
     let guard = env.register(GUARD, (profile.clone(),));
+    let guard_deployment_setup_resources_debug =
+        std::format!("{:?}", env.cost_estimate().resources());
     let min_withdraw = assets.iter().map(|_| 1i128).collect::<std::vec::Vec<_>>();
     let min_swap = assets
         .iter()
@@ -196,6 +199,7 @@ fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
         guard,
         profile,
         intent,
+        guard_deployment_setup_resources_debug,
     }
 }
 fn authorize(f: &Fixture, i: &ExitIntent) {
@@ -445,6 +449,39 @@ fn runtime_code_pin_change_rejects_before_spending() {
     );
     assert_eq!(before, f.env.to_snapshot().ledger);
 }
+#[test]
+fn host_exit_resource_benchmark_one_and_two_asset_routes() {
+    let mut scenarios = std::vec::Vec::new();
+    for (asset_count, one_asset) in [(1usize, true), (2, false)] {
+        let f = fixture(false, one_asset);
+
+        authorize(&f, &f.intent);
+        f.env.cost_estimate().budget().reset_unlimited();
+        let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
+        assert_eq!(receipt.withdrawn.len(), asset_count as u32);
+        assert_eq!(receipt.swapped_out.len(), asset_count as u32);
+        assert!(receipt.swapped_out.iter().all(|amount| amount > 0));
+        let exit_resources = std::format!("{:?}", f.env.cost_estimate().resources());
+        scenarios.push(std::format!(
+            "    {{\n      \"asset_count\": {},\n      \"swap_count\": {},\n      \"deployment_and_setup_resources_debug\": \"{}\",\n      \"exit_invocation_resources_debug\": \"{}\"\n    }}",
+            asset_count,
+            receipt.swapped_out.len(),
+            f.guard_deployment_setup_resources_debug
+                .replace('\\', "\\\\")
+                .replace('"', "\\\""),
+            exit_resources.replace('\\', "\\\\").replace('"', "\\\""),
+        ));
+    }
+
+    let output = std::format!(
+        "{{\n  \"kind\": \"host-only exit benchmark; not a signed ledger transaction or evidence about the currently deployed executable\",\n  \"measurement_method\": \"capture fixture deployment/setup resources, reset the host budget, then capture execute_exit resources\",\n  \"scenarios\": [\n{}\n  ]\n}}\n",
+        scenarios.join(",\n")
+    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::create_dir_all(root.join(".tooling")).unwrap();
+    std::fs::write(root.join(".tooling/host-exit-benchmark.json"), output).unwrap();
+}
+
 #[test]
 fn cross_language_vectors_and_host_resource_observation() {
     use soroban_sdk::xdr::ToXdr;
