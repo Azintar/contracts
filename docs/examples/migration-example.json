@@ -1,0 +1,43 @@
+{
+  "kind": "synthetic worked example, not a ledger observation and not signed migration evidence",
+  "tokens": {
+    "A": "source-only asset (smallest indivisible units)",
+    "S": "settlement asset, also destination asset 0 (smallest indivisible units)",
+    "B": "destination-only asset, destination asset 1 (smallest indivisible units)",
+    "SRC": "source vault share units",
+    "DST": "destination vault share units"
+  },
+  "profile": {
+    "source_assets": ["A", "S"],
+    "settlement": "S",
+    "destination_assets": ["S", "B"],
+    "refund_assets": ["A", "S", "B"]
+  },
+  "intent": {
+    "exit.shares": 2000000,
+    "exit.min_withdraw": [1, 1],
+    "exit.min_swap": [900000, 0],
+    "exit.min_receive": 1300000,
+    "convert_inputs": [0, 300000],
+    "min_deposit": [1, 250000],
+    "min_destination_shares": 1000000
+  },
+  "receipt": {
+    "shares_spent": 2000000,
+    "withdrawn": [1000000, 400000],
+    "swapped_out": [950000, 0],
+    "received": 1350000,
+    "converted": [0, 290000],
+    "deposited": [1000000, 290000],
+    "destination_shares": 1200000,
+    "refund_assets": ["A", "S", "B"],
+    "refunds": [0, 50000, 0]
+  },
+  "owner_delta": {
+    "SRC": -2000000,
+    "DST": 1200000,
+    "A": 0,
+    "S": 50000,
+    "B": 0
+  }
+}
