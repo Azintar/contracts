@@ -1,0 +1,33 @@
+# `mierkhat-fixtures` — Real-WASM Integration Test Crate
+
+`mierkhat-fixtures` exercises `mierkhat-guard` and `mierkhat-migration` against compiled Soroban WASM executables for DeFindex and Soroswap using `soroban-sdk` `testutils`.
+
+## Prerequisite artifact arrangement (fresh checkout)
+
+`artifacts/` and `target/` are gitignored, so a fresh checkout does **not** contain the compiled WASM binaries embedded at compile time by [src/tests.rs](src/tests.rs) and [src/tests/migrations.rs](src/tests/migrations.rs):
+
+| Required artifact | Embedded by | Produced by |
+| --- | --- | --- |
+| `artifacts/defindex_vault.wasm` | `src/tests.rs` (`contractimport!`) | `./scripts/build-upstream.py` |
+| `artifacts/soroswap_factory.wasm` | `src/tests.rs` (`contractimport!`) | `./scripts/build-upstream.py` |
+| `artifacts/soroswap_router.wasm` | `src/tests.rs` (`contractimport!`) | `./scripts/build-upstream.py` |
+| `artifacts/soroswap_pair.wasm` | `src/tests.rs` (`contractimport!`) | `./scripts/build-upstream.py` |
+| `target/wasm32v1-none/release/mierkhat_guard.wasm` | `src/tests.rs` (`include_bytes!`) | `./scripts/build-guard.sh` |
+| `target/wasm32v1-none/release/mierkhat_migration.wasm` | `src/tests/migrations.rs` (`include_bytes!`) | `./scripts/build-guard.sh` |
+
+## Toolchain and resource requirements
+
+- **Guard & migration build**: Rust `1.93.0` with target `wasm32v1-none` (`rust-toolchain.toml`) and Stellar CLI `28.1.0`.
+- **Upstream build**: Rust `1.91.0` under `/tmp/mierkhat-upstream-v1` (see `docs/REPRODUCIBLE_BUILDS.md`).
+- **Host execution**: Tests run in the Soroban host with `env.cost_estimate().budget().reset_unlimited()` so multi-contract WASM cross-calls complete without host budget exhaustion.
+
+## Fixture-only invocation and expected reports
+
+Run only the fixture crate after building both upstream and guard/migration artifacts:
+
+```bash
+cargo test -p mierkhat-fixtures --locked
+```
+
+- **Normal path (artifacts present)**: Runs 18 integration tests (13 withdrawal cases in `src/tests.rs` + 5 migration cases in `src/tests/migrations.rs`) and prints `test result: ok. 18 passed; 0 failed`.
+- **Missing-artifact error path (fresh checkout without `artifacts/*.wasm`)**: Running `cargo test -p mierkhat-fixtures --locked` before `./scripts/build-upstream.py` and `./scripts/build-guard.sh` fails at compile time inside `soroban_sdk::contractimport!` / `include_bytes!` because `artifacts/defindex_vault.wasm` does not exist.

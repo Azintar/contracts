@@ -5,6 +5,7 @@ license = "MIT"
 description = "Compiled-WASM integration tests for the Mierkhat guard"
 repository = "https://github.com/Mierkhat/contracts"
 edition = "2021"
+readme = "README.md"
 
 [dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
