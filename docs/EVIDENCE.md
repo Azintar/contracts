@@ -29,3 +29,67 @@ The restore confirmed while target entries were live; it does not prove an archi
 - [Pending migration account change](../evidence/freighter-migration-identity-change.json): actual account switch, late approval and zero submissions.
 - [Signed migration rollback](../evidence/testnet-migration-rollback.json): destination minimum error 1012 and equality of all 31 non-account footprint values.
 - [Migration resource headroom](../evidence/testnet-migration-resources.json): both committed routes against current protocol limits, all ten measured limits with at least 20 percent headroom.
+
+## Reproducing a read-only historical receipt check
+
+You can verify a historical observation **without a wallet, funding, or uploading a signed envelope** by comparing four fields from the checked-in JSON records against read-only Horizon or Soroban RPC responses:
+
+1. **Environment (`network`)**: Confirm the record targets `"Test SDF Network ; September 2015"` (never mix mainnet and testnet lookups).
+2. **Transaction hash (`hash` / `transactionHash`)**:
+   - Freighter exit receipt: `295cc18416587e0551bb8f98630f593b3c13a4522c1208297ac1ff3559de6c9e` ([freighter-journey.json](../evidence/freighter-journey.json))
+   - Guarded integration fixture: `c5ad506f98baddd9a8d38a450d06ddd7eaf28d9a2419cae6aefd2bbe28ea14f9` ([freighter-position-routes.json](../evidence/freighter-position-routes.json))
+   - Archive-only transaction outside RPC retention: `b9d0b2292c4e09e8eb22d036171491e87b8d2086bf8b265874c8d182cb9c9020` ([archive-observation.json](../evidence/archive-observation.json))
+3. **Contract ID**: Compare the invoked guard contract ID (e.g. `CA42L7LDVJMI2BXBNRURXF6K6MVCTBZGND6RP5NYFEGIGWR3HTLNTT74` in [testnet-fixture.json](../evidence/testnet-fixture.json)) and `profileHash` (`34e6e0678f5f12715481a18137d811a7b4c58f65509de2bfeeeb284e1c2217ce` in [freighter-position-routes.json](../evidence/freighter-position-routes.json)).
+4. **Ledger (`ledger` / `transactionLedger`)**: Compare the recorded ledger (e.g. `5419821` for `c5ad506f...`, or `162` for `b9d0b229...`).
+
+### Reproducible local inspection
+
+Inspect the recorded fields offline from the checked-in evidence files:
+
+```bash
+python3 -c '
+import json
+pos = json.load(open("evidence/freighter-position-routes.json"))["operations"]["integration-fixture-v1"]
+fix = json.load(open("evidence/testnet-fixture.json"))
+arc = json.load(open("evidence/archive-observation.json"))
+print("integration-fixture-v1:", pos["hash"], pos["observation"]["ledger"], pos["profileHash"])
+print("guard contract:", fix["bundle"]["guard"])
+print("archive-observation:", arc["hash"], arc["observation"]["ledger"], arc["rpcStatus"])
+'
+```
+
+To cross-check against public read-only endpoints (not reproduced offline during this documentation update):
+
+- Query Horizon `GET https://horizon-testnet.stellar.org/transactions/<hash>` for `successful == true`, `ledger`, and `result_xdr`. Note that Horizon does not expose decoded Soroban return values (`noInventedGuardReceipt: true` in [archive-observation.json](../evidence/archive-observation.json)).
+- Query Soroban RPC `getTransaction` for decoded return values only while the transaction remains within the RPC retention window; older transactions return `NOT_FOUND` on RPC and must be checked via Horizon.
+
+## When a resource evidence sample is not comparable
+
+Resource measurements must not be compared side-by-side when any of the following four context dimensions differ:
+
+| Dimension | Example in checked-in evidence | Why samples are incomparable |
+| --- | --- | --- |
+| **Mismatched protocol** | `protocol: 29` in [testnet-resource-headroom.json](../evidence/testnet-resource-headroom.json) and [testnet-migration-resources.json](../evidence/testnet-migration-resources.json) | Protocol upgrades change instruction cost schedules, rent rates, and ledger limits. |
+| **Settings ledger** | `settingsLedger: 5414123` vs `5433524` (tied to [testnet-network-settings.json](../evidence/testnet-network-settings.json)) | Network configuration upgrades between ledgers alter `tx_max_instructions`, `tx_memory_limit`, and footprint limits. |
+| **Route shape** | Withdrawal `{ assets: 2, swaps: 2 }` vs migration `{ assets: 2, sourceSwaps: 2, destinationAssets: 1, destinationSwaps: 0 }` | Different asset counts, swap legs, and cross-vault transfers exercise different contract paths and footprint sizes. |
+| **Host vs network context** | [host-fixture.json](../evidence/host-fixture.json) (`"kind": "strict owner mock host fixture, not a signed ledger transaction"`, `resources_debug`) vs signed testnet metrics | Local `soroban-env-host` simulations omit network/signature/fee-bump overhead and use synthetic ledger footprints. |
+
+### Labeling incomparable rows
+
+When tabulating resource rows across different contexts, mark non-matching rows explicitly as `INCOMPARABLE (<reason>)` rather than computing percentage deltas:
+
+| Sample | Protocol | Settings Ledger | Route / Context | Status |
+| --- | --- | --- | --- | --- |
+| `testnet-resource-headroom.json` | `29` | `5414123` | Withdrawal (`assets=2, swaps=2`) | Baseline |
+| `testnet-migration-resources.json[0]` | `29` | `5433524` | Migration (`assets=2, sourceSwaps=2, destAssets=1`) | `INCOMPARABLE (different settingsLedger and route shape)` |
+| `host-fixture.json` | `—` | `—` | Mock host (`resources_debug`) | `INCOMPARABLE (host simulation vs signed network tx)` |
+
+## Public evidence handling after a testnet reset
+
+When Stellar testnet resets, previously recorded transaction hashes and contract IDs become unreachable on the new ledger, while existing historical evidence remains valid for the era in which it was captured:
+
+1. **Keep old records immutable**: Never overwrite or delete historical `evidence/*.json` files in-place to make them appear as post-reset runs.
+2. **Mark era boundaries**: Anchor every evidence file to its `network`, `checkedAt` timestamp, `ledger` / `settingsLedger`, `epoch` (e.g. `"positions-mkout-mkout-v1"` and `"integration-fixture-v1"` in [freighter-position-routes.json](../evidence/freighter-position-routes.json)), and build provenance in [upstream-build.json](../evidence/upstream-build.json) and [toolchain.json](../evidence/toolchain.json).
+3. **Distinguish archived evidence from fresh validation**:
+   - **Archived / pre-reset evidence**: Older `checkedAt` timestamps, pre-reset `ledger` numbers, or `rpcStatus: "NOT_FOUND"` with `outsideRpcRetention: true` (as in [archive-observation.json](../evidence/archive-observation.json)). After a full testnet reset, both RPC and Horizon for the new network will return `404` for pre-reset hashes.
+   - **Fresh deployment validation**: Requires a new `checkedAt` after the reset, newly deployed contract IDs, post-reset `ledger` and `settingsLedger` values, fresh [testnet-network-settings.json](../evidence/testnet-network-settings.json), and a new signed end-to-end transaction receipt.

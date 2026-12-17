@@ -13,3 +13,30 @@ DeFindex's [vault methods](https://docs.defindex.io/advanced-documentation/direc
 Mierkhat's implemented flows include selected-token exits and partial cross-asset migration between the two testnet vaults, with exact source share spending and minimum destination share receipt. That observation does not establish ecosystem-wide novelty or buyer demand. Integrators must still identify a useful gap versus their existing contract composition, routing, authorization policies and recovery tools. A convenience feature alone is not evidence of a defensible business.
 
 Independent review, external compatible-vault acceptance, partner pilots and a separately authorized production release remain requirements. No mainnet deployment or switch is implied by this research.
+
+## Current scope and unsupported status
+
+- **Current deployed scope**: Testnet only (`Test SDF Network ; September 2015`). Mainnet is disabled. The checked-in immutable programs cover six withdrawal output profiles and two cross-asset migration profiles targeting two self-issued-asset, strategy-free testnet vaults (`MKA`/`MKB` and `MKOUT`).
+- **Strategy-bearing vaults are not supported**: Both current immutable contracts explicitly reject any vault asset whose `strategies` vector is non-empty (`Error::DependencyChanged`):
+  - [guard/src/lib.rs](../guard/src/lib.rs#L131): `actual.address == r.asset && actual.strategies.is_empty()`
+  - [migration/src/lib.rs](../migration/src/lib.rs#L131): `actual.address == r.asset && actual.strategies.is_empty()` (source vault) and [migration/src/lib.rs](../migration/src/lib.rs#L202): `configured.address == a.asset && configured.strategies.is_empty()` (destination vault).
+- **Unverified integration behavior**: No strategy-bearing vault adapter, strategy-unwind route, or mainnet DeFindex/Blend integration has been implemented, tested against live strategy executables, or independently audited. Those behaviors remain explicitly **unverified**.
+
+## Compatibility review outline for strategy-bearing vaults
+
+Before any proposed strategy-bearing vault integration can be considered, a separate design and review must investigate and verify each of the following:
+
+1. **Strategy identities and executable pins**: Pin every strategy contract address and executable WASM hash alongside the vault address/hash, and fail closed if a vault adds, removes, or upgrades a strategy.
+2. **Withdrawal, unwind, and queue mechanics**: Verify whether redemptions unwind synchronously in one transaction or enqueue asynchronous claims, and ensure guard invariants hold if partial liquidity or withdrawal queues occur.
+3. **Fee, yield, and share-price effects**: Account for strategy performance/management fees, accrued yield between quote and execution, and rounding direction on share-to-asset conversions.
+4. **Nested authorization and invocation tree**: Enumerate all sub-invocations (`vault -> strategy -> underlying pool`) and enforce strict `require_auth_for_args` bounds without granting blanket authority.
+5. **Resource and footprint headroom**: Measure CPU instructions, memory, read/write entries, and event bytes against current protocol limits (matching the `>= 20%` headroom discipline used for strategy-free routes).
+6. **Positive and rejecting test suite**: Author compiled-WASM integration tests covering normal unwinds, strategy executable changes, insufficient liquidity, and rollback behavior, followed by independent security review.
+
+### Reproducible local check (strategy-free enforcement)
+
+You can verify the strategy-free enforcement in the checked-in contracts locally:
+
+```bash
+grep -n "strategies.is_empty()" guard/src/lib.rs migration/src/lib.rs
+```
