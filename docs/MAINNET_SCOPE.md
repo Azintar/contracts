@@ -40,3 +40,22 @@ You can verify the strategy-free enforcement in the checked-in contracts locally
 ```bash
 grep -n "strategies.is_empty()" guard/src/lib.rs migration/src/lib.rs
 ```
+
+## Mainnet non-goals checklist for SDK and contracts reviewers
+
+The current deployment scope is **testnet only** (`Test SDF Network ; September 2015`, two self-issued-asset strategy-free vaults, six withdrawal profiles, and two migration profiles). Reviewers must **not** interpret any of the following checked-in artifacts, flags, or test results as mainnet authorization or production readiness:
+
+| Assumption or disabled path | Actual status in checked-in repo | What reviewers must NOT infer |
+| --- | --- | --- |
+| Mainnet addresses & signing | `MAINNET_SCOPE.md` records zero approved mainnet vault addresses; `evidence/testnet-fixture.json` has `bundle.enabled: false` and `bundle.reviewed: false`. | Presence of withdrawal/migration profiles or SDK helpers does not authorize or enable mainnet transactions. |
+| Strategy-bearing vaults | `guard/src/lib.rs` and `migration/src/lib.rs` reject non-empty `strategies` (`Error::DependencyChanged`), and no strategy adapter is implemented. | Testnet strategy-free passes do not verify Blend/DeFindex strategy unwinds, queues, fees, or nested auth; strategy integration remains **unverified**. |
+| Reproducible build parity | `scripts/build-guard.sh` builds `mierkhat_guard.wasm` and `mierkhat_migration.wasm` deterministically for testnet pins. | Reproducible WASM bytes or passing unit tests do not substitute for independent security review or mainnet deployment sign-off. |
+| Testnet evidence & host fixtures | `evidence/*.json` captures self-issued testnet runs (`MKA`/`MKB`/`MKOUT`) and local mock host simulations (`host-fixture.json`). | Testnet token mechanics have no monetary value and do not prove mainnet liquidity, slippage safety, or external vault compatibility. |
+
+### Reproducible local check (disabled mainnet / review gates)
+
+Inspect the checked-in fixture flags locally to verify that the bundle remains unreviewed and disabled:
+
+```bash
+python3 -c 'import json; b=json.load(open("evidence/testnet-fixture.json"))["bundle"]; print({k: b[k] for k in ("environment", "enabled", "reviewed", "networkPassphrase")})'
+```
