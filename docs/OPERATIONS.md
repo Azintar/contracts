@@ -26,3 +26,28 @@ A new deployment requires a reviewed profile, network/epoch identity and consist
 The actual fixture harness lives in the [backend SDK](https://github.com/Mierkhat/backend/blob/main/sdk/scripts/testnet-fixture.ts). It expects sibling checkouts, built WASM and dedicated testnet accounts. Generated private keys remain outside source in ignored `.tooling/testnet/`. Ordinary contract builds do not require it.
 
 After a contract change, build the guard and regenerate SDK bindings with an absolute WASM path. Coordinate deployment pins and frontend SDK archive updates, then repeat host and real testnet acceptance. Successful compilation is not deployment evidence.
+
+## Testing contract lifetime observations
+
+Soroban stores a contract's executable bytecode and its instance/data state under separate ledger entries with independent TTLs, as recorded in [evidence/restoration-readiness.json](../evidence/restoration-readiness.json):
+
+- **`contractCode` entries**: Track the uploaded WASM executable (`liveUntilLedger` `5918408`–`5936617` in `restoration-readiness.json`).
+- **`contractData` entries**: Track the contract instance and persistent storage keys (`liveUntilLedger` `5539170`–`5936617` in `restoration-readiness.json`). Because `earliestExpiryLedger` (`5539171`) can be reached by `contractData` while `contractCode` remains live, inspect both entry kinds separately.
+
+### When to label an archival transition as unverified
+
+- Keep `archivedToLiveTransitionVerified` set to `false` (and label the transition **unverified**) whenever `status` is `"waiting_for_actual_entry_expiry"` or all target entries remain `live`.
+- Extending TTL on live entries, or observing a missing RPC entry without a completed on-chain `RestoreFootprintOp` + follow-up invocation receipt, does **not** prove an archived-to-live restoration transition.
+- You can inspect the checked-in lifetime state offline with:
+
+```sh
+python3 -c '
+import json
+d = json.load(open("evidence/restoration-readiness.json"))
+entries = d["before"]["entries"]
+for kind in ("contractData", "contractCode"):
+    ttls = [e["liveUntilLedger"] for e in entries if e["kind"] == kind]
+    print(kind, "count:", len(ttls), "min_ttl:", min(ttls), "max_ttl:", max(ttls))
+print("status:", d["status"], "archivedToLiveTransitionVerified:", d["archivedToLiveTransitionVerified"])
+'
+```

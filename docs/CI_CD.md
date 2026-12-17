@@ -52,3 +52,30 @@ python3 -m unittest discover -s scripts -p test_release.py
 An operator can run `python3 scripts/release.py --local-auth` from the independent `main` checkout using existing Vercel CLI authentication and the exact GitHub repository/ref/SHA environment. This mode is rejected inside GitHub Actions and does not replace its environment secret.
 
 Frontend additionally runs `pnpm exec playwright test --config playwright.ci.config.ts` after building. CI installs Chromium and its Ubuntu libraries; local environments can use the project's documented browser library setup. Browser smoke tests cover the disconnected wallet chooser, keyboard focus, three widths and two themes. They are separate from the previously recorded live Freighter, signed transaction and external security review acceptance. Mainnet stays disabled.
+
+## Coordinated ABI release checklist (three repositories)
+
+When a contract interface, guard/migration WASM hash, or deployment profile changes, follow this exact order across `contracts`, `backend`, and `frontend` and **halt the release** at the first mismatch:
+
+1. **Contracts — build and verify artifacts**:
+   - Run `python3 scripts/build-upstream.py`, `./scripts/build-guard.sh`, `cargo +1.93.0 test --workspace --locked`, and `python3 scripts/verify-artifacts.py`.
+   - Publish/commit updated `evidence/testnet-fixture.json` / `evidence/testnet-migration-routes.json` and note the new `guardWasmHash`.
+2. **Backend — regenerate ABI specs and pack SDK**:
+   - Regenerate `sdk/src/generated/spec.json` and `sdk/src/generated/migration-spec.json` from the built WASM, update `sdk/deployments/index.json`, and build/pack the `@mierkhat/sdk` tarball.
+3. **Frontend — vendor SDK archive and update compatibility pins**:
+   - Copy the packed `.tgz` into `.vendor/`, update `.vendor/manifest.json` (`archive`, `sha256`, `source_sdk_tree`), `package.json`, `embed/package.json`, `src/deployments.json`, and `.github/compatibility.json` with the immutable sibling commit SHAs.
+4. **Consumer & cross-repo checks (halt gate)**:
+   - Run `python3 scripts/check-compatibility.py` (or `--siblings` offline) and the frontend/backend CI suites.
+   - **Halt release immediately** if any check fails on: `deployments` parity, `guardWasmHash` mismatch against `evidence/`, `.vendor` archive `sha256` mismatch, `source_sdk_tree` drift, or packed SDK `spec.json` / `migration-spec.json` mismatch against `backend/sdk/src/generated/`.
+
+## Offline vs live verification tiers
+
+Choose the verification tier based on what inputs are available locally:
+
+| Tier | Required inputs | Commands | Network / wallet required |
+| --- | --- | --- | --- |
+| **1. Offline source & policy** | Local `contracts` checkout only | `./scripts/ci-security.sh`, `python3 -B -m unittest discover -s .github/scripts -p "test_*.py"`, `python3 -m unittest discover -s scripts -p "test_*.py"`, `cargo +1.93.0 fmt --all --check` | None |
+| **2. Offline build & host tests** | Local checkout + pinned Rust (`1.91.0`, `1.93.0`) & Stellar CLI (`28.1.0`) | `python3 scripts/build-upstream.py`, `./scripts/build-guard.sh`, `cargo +1.93.0 test --workspace --locked`, `python3 scripts/verify-artifacts.py` | None (after toolchain install) |
+| **3. Offline cross-repo compatibility** | Local `contracts` + local `frontend` & `backend` clones at pinned SHAs | `python3 scripts/check-compatibility.py --siblings /path/to/siblings` | None |
+| **4. Read-only network checks** | Local `contracts` checkout | `python3 scripts/check-compatibility.py` (reads GitHub API/raw) or read-only Horizon/RPC `GET` checks | Network only (no wallet) |
+| **5. Live testnet acceptance** | Sibling checkouts + built WASM + funded testnet accounts | Backend SDK `testnet-fixture.ts` / Freighter approval flows | Network + funded testnet wallet |
