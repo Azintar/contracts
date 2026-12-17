@@ -146,6 +146,30 @@ fn auth(f: &Fixture, guard: &Address, draft: &MigrationIntent) {
     }]);
 }
 #[test]
+fn full_balance_migration_spends_all_source_shares_and_credits_receipt_delta() {
+    let (f, destination, guard, mut draft) = setup(true);
+    let e = &f.env;
+    let source_balance_before = token::Client::new(e, &f.vault).balance(&f.owner);
+    let destination_balance_before = token::Client::new(e, &destination).balance(&f.owner);
+    draft.exit.shares = source_balance_before;
+    auth(&f, &guard, &draft);
+
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    let source_balance_after = token::Client::new(e, &f.vault).balance(&f.owner);
+    let destination_balance_after = token::Client::new(e, &destination).balance(&f.owner);
+
+    assert_eq!(receipt.destination, destination);
+    assert_eq!(receipt.owner, f.owner);
+    assert_eq!(receipt.shares_spent, source_balance_before);
+    assert_eq!(source_balance_after, 0);
+    assert_eq!(
+        destination_balance_after - destination_balance_before,
+        receipt.destination_shares
+    );
+    assert!(receipt.destination_shares > 0);
+}
+
+#[test]
 fn partial_migrations_preserve_remainders_and_refund_every_asset() {
     for multi in [false, true] {
         let (f, destination, guard, draft) = setup(multi);
