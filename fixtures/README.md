@@ -2,6 +2,8 @@
 
 `mierkhat-fixtures` exercises `mierkhat-guard` and `mierkhat-migration` against compiled Soroban WASM executables for DeFindex and Soroswap using `soroban-sdk` `testutils`.
 
+The exit fixtures run entirely in the Soroban host. They verify controlled ledger changes and receipt fields; they are host coverage, not a new testnet observation. If an assertion fails, its message includes 16-hex-character prefixes of the SHA-256 hashes for the guard and each loaded upstream executable.
+
 ## Prerequisite artifact arrangement (fresh checkout)
 
 `artifacts/` and `target/` are gitignored, so a fresh checkout does **not** contain the compiled WASM binaries embedded at compile time by [src/tests.rs](src/tests.rs) and [src/tests/migrations.rs](src/tests/migrations.rs):
