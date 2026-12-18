@@ -93,3 +93,18 @@ When Stellar testnet resets, previously recorded transaction hashes and contract
 3. **Distinguish archived evidence from fresh validation**:
    - **Archived / pre-reset evidence**: Older `checkedAt` timestamps, pre-reset `ledger` numbers, or `rpcStatus: "NOT_FOUND"` with `outsideRpcRetention: true` (as in [archive-observation.json](../evidence/archive-observation.json)). After a full testnet reset, both RPC and Horizon for the new network will return `404` for pre-reset hashes.
    - **Fresh deployment validation**: Requires a new `checkedAt` after the reset, newly deployed contract IDs, post-reset `ledger` and `settingsLedger` values, fresh [testnet-network-settings.json](../evidence/testnet-network-settings.json), and a new signed end-to-end transaction receipt.
+
+## Offline record validators
+
+These commands read committed files only. They never rewrite a record or run a live test, so a pass means the record is complete and self-consistent, not that a fresh run succeeded. Each accepts `--file` to check another copy and exits non-zero with the failing field.
+
+| Command | What must hold |
+| --- | --- |
+| `python3 -B scripts/check_host_provenance.py` | [host-fixture.json](../evidence/host-fixture.json) is the unchanged historical record, or a new observation carries provenance naming the generator, the pinned Rust and `soroban-sdk` versions and the fixture scope. |
+| `python3 -B scripts/summarize_archive.py` | Prints the archival summary below. Fails on a mismatched observed hash, an unreadable or duplicate ledger key, or a missing timestamp. |
+| `python3 -B scripts/check_recovery_matrix.py` | Case names, transaction hashes and signed-envelope digests are unique; every case has a matching observed hash; `rawStatus`, `state`, receipt and ledger agree. |
+| `python3 -B scripts/check_crash_recovery.py` | The reported hash equals the observed hash, the status is a confirmed success and the recovery assertions hold. |
+
+The host fixture test writes provenance into every new observation at `.tooling/host-fixture.json`; check it with `--file .tooling/host-fixture.json`. The checked-in record predates provenance and is recognised by its content, so editing it fails the check.
+
+The archival summary takes the historical transaction from [archive-observation.json](../evidence/archive-observation.json), the ledger keys and TTLs from [restoration-readiness.json](../evidence/restoration-readiness.json) and public role names from [testnet-fixture.json](../evidence/testnet-fixture.json). Timestamps are the ones stored in those records. `successfulTransitions` stays empty unless an entry was seen missing, a later restore succeeded and the same key was then live: absence alone is never a success.
