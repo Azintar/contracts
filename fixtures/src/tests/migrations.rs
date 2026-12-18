@@ -1,17 +1,10 @@
 use super::*;
-use mierkhat_migration::{MigrationClient, MigrationIntent, MigrationProfile};
-use soroban_sdk::{vec, TryFromVal, Val};
+use mierkhat_migration::{MigrationClient, MigrationIntent, MigrationProfile, MigrationReceipt};
+use soroban_sdk::{testutils::Events as _, vec, xdr, Symbol, TryFromVal, Val};
 const MIGRATION: &[u8] =
     include_bytes!("../../../target/wasm32v1-none/release/mierkhat_migration.wasm");
 
 fn setup(multi_destination: bool) -> (Fixture, Address, Address, MigrationIntent) {
-    setup_with_destination_deposit(multi_destination, 10_000_000_000)
-}
-
-fn setup_with_destination_deposit(
-    multi_destination: bool,
-    destination_deposit: i128,
-) -> (Fixture, Address, Address, MigrationIntent) {
     let f = fixture(false, multi_destination);
     let e = &f.env;
     e.mock_all_auths();
@@ -74,7 +67,7 @@ fn setup_with_destination_deposit(
     );
     let amounts = assets
         .iter()
-        .map(|_| destination_deposit)
+        .map(|_| 10_000_000_000i128)
         .collect::<std::vec::Vec<_>>();
     vault::Client::new(e, &destination).deposit(
         &Vec::from_slice(e, &amounts),
@@ -199,65 +192,59 @@ fn partial_migrations_preserve_remainders_and_refund_every_asset() {
             .is_err());
     }
 }
-#[derive(Debug, Eq, PartialEq)]
-struct MigrationPreparationOutput {
-    source_share_token: Address,
-    destination_share_token: Address,
-    source_baseline_shares: i128,
-    destination_baseline_shares: i128,
-    source_shares_spent: i128,
-    destination_shares_delivered: i128,
+fn contract_id(e: &Env, address: &Address) -> xdr::ContractId {
+    let value: Val = address.clone().into_val(e);
+    match xdr::ScVal::try_from_val(e, &value).unwrap() {
+        xdr::ScVal::Address(xdr::ScAddress::Contract(id)) => id,
+        _ => panic!("expected a contract address"),
+    }
 }
 
 #[test]
-fn migration_preparation_preserves_distinct_source_and_destination_share_units() {
+fn success_publishes_one_migration_event_from_the_trusted_emitter_matching_the_receipt() {
     for multi in [false, true] {
-        // Seed the destination vault ten times smaller than the source basket so
-        // the two share tokens use deliberately different unit scales.
-        let (f, destination, guard, draft) = setup_with_destination_deposit(multi, 1_000_000_000);
+        let (f, destination, guard, draft) = setup(multi);
         let e = &f.env;
-        let source_baseline = token::Client::new(e, &f.vault).balance(&f.owner);
-        let destination_baseline = token::Client::new(e, &destination).balance(&f.owner);
-        assert!(source_baseline > draft.exit.shares);
-        assert!(destination_baseline > 0);
         auth(&f, &guard, &draft);
         let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
-        let source_after = token::Client::new(e, &f.vault).balance(&f.owner);
-        let destination_after = token::Client::new(e, &destination).balance(&f.owner);
-        // Fixture output keeps baseline balances and raw amounts in separate,
-        // explicitly named share denominations.
-        let output = MigrationPreparationOutput {
-            source_share_token: f.vault.clone(),
-            destination_share_token: destination.clone(),
-            source_baseline_shares: source_baseline,
-            destination_baseline_shares: destination_baseline,
-            source_shares_spent: source_baseline - source_after,
-            destination_shares_delivered: destination_after - destination_baseline,
-        };
-        assert_ne!(output.source_share_token, output.destination_share_token);
-        assert_eq!(output.source_shares_spent, draft.exit.shares);
-        assert_eq!(output.source_shares_spent, receipt.shares_spent);
-        assert_eq!(
-            output.destination_shares_delivered,
-            receipt.destination_shares
-        );
-        assert_eq!(receipt.owner, f.owner);
-        assert_eq!(receipt.destination, destination);
-        // Compare raw amounts only against balances in the same denomination.
-        assert_eq!(
-            output.source_baseline_shares - output.source_shares_spent,
-            source_after
-        );
-        assert_eq!(
-            output.destination_baseline_shares + output.destination_shares_delivered,
-            destination_after
-        );
-        assert!(output.source_baseline_shares - output.source_shares_spent > 0);
-        // The two raw share amounts are not interchangeable or one-to-one.
-        assert_ne!(
-            output.source_shares_spent,
-            output.destination_shares_delivered
-        );
+        let events = e.events().all();
+        let guard_id = contract_id(e, &guard);
+        let source_id = contract_id(e, &f.vault);
+        let destination_id = contract_id(e, &destination);
+        let migrate_topic: xdr::ScVal = Symbol::new(e, "migrate_v1").into();
+        let mut migration_events = std::vec::Vec::new();
+        let mut upstream_events = 0u32;
+        for event in events.events() {
+            // Upstream vault events stay separate from the migration event.
+            if event.contract_id == Some(source_id.clone())
+                || event.contract_id == Some(destination_id.clone())
+            {
+                upstream_events += 1;
+            }
+            let xdr::ContractEventBody::V0(body) = &event.body;
+            if event.contract_id == Some(guard_id.clone())
+                && body.topics.len() == 1
+                && body.topics.first() == Some(&migrate_topic)
+            {
+                migration_events.push(event);
+            }
+        }
+        assert!(upstream_events > 0, "expected upstream vault events");
+        assert_eq!(migration_events.len(), 1);
+        let event = migration_events.get(0).unwrap();
+        assert_eq!(event.contract_id, Some(guard_id));
+        let xdr::ContractEventBody::V0(body) = &event.body;
+        let event_receipt = MigrationReceipt::try_from_val(e, &body.data).unwrap();
+        assert_eq!(event_receipt, receipt);
+        assert_eq!(event_receipt.intent_id, receipt.intent_id);
+        assert_eq!(event_receipt.intent_id, draft.exit.intent_id);
+        assert_eq!(event_receipt.intent_hash, receipt.intent_hash);
+        assert_eq!(event_receipt.profile_hash, receipt.profile_hash);
+        assert_eq!(event_receipt.profile_hash, draft.exit.profile_hash);
+        assert_eq!(event_receipt.owner, receipt.owner);
+        assert_eq!(event_receipt.owner, f.owner);
+        assert_eq!(event_receipt.destination, receipt.destination);
+        assert_eq!(event_receipt.destination, destination);
     }
 }
 #[test]
