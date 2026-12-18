@@ -486,6 +486,82 @@ fn missing_auth_expiry_and_overspending_are_rejected() {
 }
 
 #[test]
+fn replaying_a_finished_migration_keeps_the_first_receipt_and_balances() {
+    // One fresh fixture, and the same valid intent used twice.
+    let (f, destination, guard, draft) = setup(true);
+    let e = &f.env;
+    let balances_now = || {
+        [
+            token::Client::new(e, &f.vault).balance(&f.owner),
+            token::Client::new(e, &destination).balance(&f.owner),
+            token::Client::new(e, &f.settlement).balance(&f.owner),
+            token::Client::new(e, &f.vault).balance(&guard),
+            token::Client::new(e, &destination).balance(&guard),
+            token::Client::new(e, &f.settlement).balance(&guard),
+            token::Client::new(e, &f.settlement).balance(&destination),
+        ]
+    };
+
+    // Baseline first, so the first call has something clear to move from.
+    let baseline_balances = balances_now();
+    use soroban_sdk::testutils::Events as _;
+    assert!(e
+        .events()
+        .all()
+        .filter_by_contract(&guard)
+        .events()
+        .is_empty());
+    auth(&f, &guard, &draft);
+    let first_receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    assert_eq!(first_receipt.destination, destination);
+    assert_eq!(first_receipt.owner, f.owner);
+    assert_eq!(first_receipt.intent_id, draft.exit.intent_id);
+    assert_eq!(first_receipt.shares_spent, draft.exit.shares);
+    assert!(first_receipt.destination_shares > 0);
+    assert_eq!(first_receipt.ledger, e.ledger().sequence());
+    assert_eq!(first_receipt.timestamp, e.ledger().timestamp());
+    assert_eq!(
+        e.events().all().filter_by_contract(&guard),
+        vec![
+            e,
+            (
+                guard.clone(),
+                vec![e, soroban_sdk::Symbol::new(e, "migrate_v1").into_val(e)],
+                first_receipt.clone().into_val(e),
+            ),
+        ]
+    );
+
+    // Keep the committed result separate from the replay attempt below.
+    let committed_balances = balances_now();
+    assert_eq!(
+        committed_balances[0],
+        baseline_balances[0] - draft.exit.shares
+    );
+    assert_eq!(
+        committed_balances[1],
+        baseline_balances[1] + first_receipt.destination_shares
+    );
+
+    // The replay gets fresh auth for the same intent. It should still be
+    // refused as already executed, with no second receipt and no movement.
+    auth(&f, &guard, &draft);
+    let ledger_before_replay = e.to_snapshot().ledger;
+    assert_eq!(
+        MigrationClient::new(e, &guard).try_execute_migration(&draft),
+        Err(Ok(soroban_sdk::Error::from_contract_error(1008)))
+    );
+    assert!(e
+        .events()
+        .all()
+        .filter_by_contract(&guard)
+        .events()
+        .is_empty());
+    assert_eq!(balances_now(), committed_balances);
+    assert_eq!(e.to_snapshot().ledger, ledger_before_replay);
+}
+
+#[test]
 fn changed_destination_code_or_strategy_rejects_before_spending() {
     for strategy in [false, true] {
         let (f, destination, guard, draft) = setup(true);
