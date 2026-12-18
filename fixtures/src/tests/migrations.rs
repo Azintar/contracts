@@ -803,3 +803,40 @@ fn second_destination_asset_limits_deposit_and_refunds_the_rest() {
         shares_before + receipt.destination_shares
     );
 }
+
+
+#[test]
+fn successful_migration_emits_one_guard_event_with_the_committed_receipt() {
+    let (f, destination, guard, draft) = setup(true);
+    let e = &f.env;
+
+    assert_eq!(migration_event_count(&f, &guard), 0);
+    assert_eq!(migration_event_count(&f, &f.vault), 0);
+    assert_eq!(migration_event_count(&f, &destination), 0);
+
+    auth(&f, &guard, &draft);
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+
+    // The migration event belongs to the trusted migration emitter, not either vault.
+    assert_eq!(migration_event_count(&f, &guard), 1);
+    assert_eq!(migration_event_count(&f, &f.vault), 0);
+    assert_eq!(migration_event_count(&f, &destination), 0);
+    assert_eq!(
+        e.events().all().filter_by_contract(&guard),
+        vec![
+            e,
+            (
+                guard.clone(),
+                vec![e, Symbol::new(e, "migrate_v1").into_val(e)],
+                receipt.clone().into_val(e),
+            ),
+        ]
+    );
+
+    // Event identifiers and accounting fields are the committed receipt values.
+    assert_eq!(receipt.intent_id, draft.exit.intent_id);
+    assert_eq!(receipt.owner, draft.exit.owner);
+    assert_eq!(receipt.destination, destination);
+    assert_eq!(receipt.shares_spent, draft.exit.shares);
+    assert!(receipt.destination_shares > 0);
+}
