@@ -5,6 +5,13 @@ const MIGRATION: &[u8] =
     include_bytes!("../../../target/wasm32v1-none/release/mierkhat_migration.wasm");
 
 fn setup(multi_destination: bool) -> (Fixture, Address, Address, MigrationIntent) {
+    setup_with_destination_deposit(multi_destination, 10_000_000_000)
+}
+
+fn setup_with_destination_deposit(
+    multi_destination: bool,
+    destination_deposit: i128,
+) -> (Fixture, Address, Address, MigrationIntent) {
     let f = fixture(false, multi_destination);
     let e = &f.env;
     e.mock_all_auths();
@@ -67,7 +74,7 @@ fn setup(multi_destination: bool) -> (Fixture, Address, Address, MigrationIntent
     );
     let amounts = assets
         .iter()
-        .map(|_| 10_000_000_000i128)
+        .map(|_| destination_deposit)
         .collect::<std::vec::Vec<_>>();
     vault::Client::new(e, &destination).deposit(
         &Vec::from_slice(e, &amounts),
@@ -190,6 +197,67 @@ fn partial_migrations_preserve_remainders_and_refund_every_asset() {
         assert!(MigrationClient::new(e, &guard)
             .try_execute_migration(&draft)
             .is_err());
+    }
+}
+#[derive(Debug, Eq, PartialEq)]
+struct MigrationPreparationOutput {
+    source_share_token: Address,
+    destination_share_token: Address,
+    source_baseline_shares: i128,
+    destination_baseline_shares: i128,
+    source_shares_spent: i128,
+    destination_shares_delivered: i128,
+}
+
+#[test]
+fn migration_preparation_preserves_distinct_source_and_destination_share_units() {
+    for multi in [false, true] {
+        // Seed the destination vault ten times smaller than the source basket so
+        // the two share tokens use deliberately different unit scales.
+        let (f, destination, guard, draft) = setup_with_destination_deposit(multi, 1_000_000_000);
+        let e = &f.env;
+        let source_baseline = token::Client::new(e, &f.vault).balance(&f.owner);
+        let destination_baseline = token::Client::new(e, &destination).balance(&f.owner);
+        assert!(source_baseline > draft.exit.shares);
+        assert!(destination_baseline > 0);
+        auth(&f, &guard, &draft);
+        let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+        let source_after = token::Client::new(e, &f.vault).balance(&f.owner);
+        let destination_after = token::Client::new(e, &destination).balance(&f.owner);
+        // Fixture output keeps baseline balances and raw amounts in separate,
+        // explicitly named share denominations.
+        let output = MigrationPreparationOutput {
+            source_share_token: f.vault.clone(),
+            destination_share_token: destination.clone(),
+            source_baseline_shares: source_baseline,
+            destination_baseline_shares: destination_baseline,
+            source_shares_spent: source_baseline - source_after,
+            destination_shares_delivered: destination_after - destination_baseline,
+        };
+        assert_ne!(output.source_share_token, output.destination_share_token);
+        assert_eq!(output.source_shares_spent, draft.exit.shares);
+        assert_eq!(output.source_shares_spent, receipt.shares_spent);
+        assert_eq!(
+            output.destination_shares_delivered,
+            receipt.destination_shares
+        );
+        assert_eq!(receipt.owner, f.owner);
+        assert_eq!(receipt.destination, destination);
+        // Compare raw amounts only against balances in the same denomination.
+        assert_eq!(
+            output.source_baseline_shares - output.source_shares_spent,
+            source_after
+        );
+        assert_eq!(
+            output.destination_baseline_shares + output.destination_shares_delivered,
+            destination_after
+        );
+        assert!(output.source_baseline_shares - output.source_shares_spent > 0);
+        // The two raw share amounts are not interchangeable or one-to-one.
+        assert_ne!(
+            output.source_shares_spent,
+            output.destination_shares_delivered
+        );
     }
 }
 #[test]

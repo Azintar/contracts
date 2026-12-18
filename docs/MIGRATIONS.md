@@ -29,7 +29,7 @@ The internal settlement quantity is not the wallet payout. Consumers must show d
 
 ## Verification
 
-`./scripts/build-guard.sh` builds both executables with the pinned CLI and lock. `cargo test --workspace --locked` runs the original thirteen withdrawal cases and five migration cases against actual compiled upstream WASM with strict execution authorization. Migration cases exercise one/two-asset destinations, two conversion legs, partial source spending, donated balances, refunds, replay, destination-floor full-state rollback, absent authority, expiry, excessive conversion input, changed destination code/strategies, malformed vectors and wrong recipient.
+`./scripts/build-guard.sh` builds both executables with the pinned CLI and lock. `cargo test --workspace --locked` runs the original thirteen withdrawal cases and eight migration cases against actual compiled upstream WASM with strict execution authorization. Migration cases exercise one/two-asset destinations, two conversion legs, partial source spending, donated balances, refunds, replay, destination-floor full-state rollback, absent authority, expiry, excessive conversion input, changed destination code/strategies, malformed vectors, wrong recipient and a preparation fixture with differing source and destination share units.
 
 Artifact verification reproduces the original withdrawal hash and both migration profile pins. The frontend's genuine Freighter acceptance records both migration directions and exact observed source/destination/refund balance deltas. The separate signed testnet rollback helper verifies failure at the destination minimum and compares all non-account footprint values. These engineering results do not constitute an independent security audit or mainnet approval.
 
