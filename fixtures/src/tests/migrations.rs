@@ -518,3 +518,68 @@ fn malformed_deposit_vectors_and_wrong_recipient_roll_back() {
         assert_eq!(before, f.env.to_snapshot().ledger);
     }
 }
+
+#[test]
+fn second_destination_asset_limits_deposit_and_refunds_the_rest() {
+    let (f, destination, guard, mut draft) = setup(true);
+    let e = &f.env;
+    draft.convert_inputs = vec![e, 400_000_000, 100_000_000];
+    let profile = MigrationClient::new(e, &guard).profile();
+    let assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    assert_eq!(assets.len(), 2);
+    let tracked = std::vec![assets[0].clone(), assets[1].clone(), f.settlement.clone()];
+    let owner_before: std::vec::Vec<i128> = tracked
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&f.owner))
+        .collect();
+    let guard_before: std::vec::Vec<i128> = tracked
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&guard))
+        .collect();
+    let destination_before: std::vec::Vec<i128> = assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&destination))
+        .collect();
+    let shares_before = token::Client::new(e, &destination).balance(&f.owner);
+    auth(&f, &guard, &draft);
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    let first_converted = receipt.converted.get(0).unwrap();
+    let second_converted = receipt.converted.get(1).unwrap();
+    assert!(second_converted > 0 && second_converted < first_converted);
+    assert_eq!(
+        receipt.deposited,
+        vec![e, second_converted, second_converted]
+    );
+    let refund_of = |asset: &Address| {
+        let index = receipt.refund_assets.first_index_of(asset).unwrap();
+        receipt.refunds.get(index).unwrap()
+    };
+    assert_eq!(refund_of(&assets[0]), first_converted - second_converted);
+    assert_eq!(refund_of(&assets[1]), 0);
+    assert_eq!(refund_of(&f.settlement), receipt.received - 500_000_000);
+    for (i, asset) in tracked.iter().enumerate() {
+        assert_eq!(
+            token::Client::new(e, asset).balance(&f.owner),
+            owner_before[i] + refund_of(asset)
+        );
+        assert_eq!(
+            token::Client::new(e, asset).balance(&guard),
+            guard_before[i]
+        );
+    }
+    for (i, asset) in assets.iter().enumerate() {
+        assert_eq!(
+            token::Client::new(e, asset).balance(&destination),
+            destination_before[i] + receipt.deposited.get(i as u32).unwrap()
+        );
+    }
+    assert!(receipt.destination_shares > 0);
+    assert_eq!(
+        token::Client::new(e, &destination).balance(&f.owner),
+        shares_before + receipt.destination_shares
+    );
+}
