@@ -4,6 +4,8 @@ use soroban_sdk::{
     token, vec, Address, BytesN, Env, IntoVal, Map, String, Vec,
 };
 
+mod migrations;
+
 mod vault {
     soroban_sdk::contractimport!(file = "../artifacts/defindex_vault.wasm");
 }
@@ -18,8 +20,88 @@ mod pair {
 }
 const GUARD: &[u8] = include_bytes!("../../target/wasm32v1-none/release/mierkhat_guard.wasm");
 
+#[derive(Clone, Copy)]
+enum FixtureCase {
+    TwoAssetsWithSeparateSettlement,
+    TwoAssetsWithSettlementUnderlying,
+    OneAssetWithSeparateSettlement,
+}
+
+impl FixtureCase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::TwoAssetsWithSeparateSettlement => "two assets with separate settlement",
+            Self::TwoAssetsWithSettlementUnderlying => "two assets with settlement underlying",
+            Self::OneAssetWithSeparateSettlement => "one asset with separate settlement",
+        }
+    }
+}
+
+fn short_sha256(env: &Env, wasm: &[u8]) -> std::string::String {
+    let digest = env
+        .crypto()
+        .sha256(&soroban_sdk::Bytes::from_slice(env, wasm))
+        .to_array();
+    digest[..8]
+        .iter()
+        .map(|byte| std::format!("{byte:02x}"))
+        .collect::<std::vec::Vec<_>>()
+        .join("")
+}
+
+fn artifact_hashes(env: &Env, case: FixtureCase) -> std::string::String {
+    std::format!(
+        "fixture={}, guard={}, vault={}, factory={}, router={}, pair={} (SHA-256 prefixes)",
+        case.name(),
+        short_sha256(env, GUARD),
+        short_sha256(env, vault::WASM),
+        short_sha256(env, factory::WASM),
+        short_sha256(env, router::WASM),
+        short_sha256(env, pair::WASM),
+    )
+}
+
+macro_rules! assert_eq {
+    ($left:expr, $right:expr $(,)?) => {
+        std::assert_eq!(
+            $left,
+            $right,
+            "WASM artifacts: {}",
+            artifact_hashes(&f.env, f.case)
+        )
+    };
+    ($left:expr, $right:expr, $($message:tt)+) => {
+        std::assert_eq!(
+            $left,
+            $right,
+            "WASM artifacts: {}. {}",
+            artifact_hashes(&f.env, f.case),
+            std::format_args!($($message)+)
+        )
+    };
+}
+
+macro_rules! assert {
+    ($condition:expr $(,)?) => {
+        std::assert!(
+            $condition,
+            "WASM artifacts: {}",
+            artifact_hashes(&f.env, f.case)
+        )
+    };
+    ($condition:expr, $($message:tt)+) => {
+        std::assert!(
+            $condition,
+            "WASM artifacts: {}. {}",
+            artifact_hashes(&f.env, f.case),
+            std::format_args!($($message)+)
+        )
+    };
+}
+
 struct Fixture {
     env: Env,
+    case: FixtureCase,
     owner: Address,
     assets: Vec<Address>,
     settlement: Address,
@@ -37,7 +119,12 @@ fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
             .into(),
     }
 }
-fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
+fn fixture(case: FixtureCase) -> Fixture {
+    let (settlement_underlying, one_asset) = match case {
+        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false),
+        FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false),
+        FixtureCase::OneAssetWithSeparateSettlement => (false, true),
+    };
     let env = Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
         capture_snapshot_at_drop: false,
         ..Default::default()
@@ -189,6 +276,7 @@ fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
     env.mock_auths(&[]);
     Fixture {
         env,
+        case,
         owner,
         assets,
         settlement: out,
@@ -216,8 +304,12 @@ fn authorize(f: &Fixture, i: &ExitIntent) {
 }
 #[test]
 fn composed_real_wasm_preserves_balances_and_authorization() {
-    for (settlement, one) in [(false, false), (true, false), (false, true)] {
-        let f = fixture(settlement, one);
+    for case in [
+        FixtureCase::TwoAssetsWithSeparateSettlement,
+        FixtureCase::TwoAssetsWithSettlementUnderlying,
+        FixtureCase::OneAssetWithSeparateSettlement,
+    ] {
+        let f = fixture(case);
         authorize(&f, &f.intent);
         let s0 = token::Client::new(&f.env, &f.vault).balance(&f.owner);
         let out0 = token::Client::new(&f.env, &f.settlement).balance(&f.owner);
@@ -229,6 +321,10 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
         let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
         assert_eq!(receipt.shares_spent, f.intent.shares);
         assert!(receipt.received > 0);
+        assert_eq!(receipt.withdrawn.len(), f.assets.len());
+        assert_eq!(receipt.swapped_out.len(), f.assets.len());
+        assert_eq!(receipt.ledger, f.env.ledger().sequence());
+        assert_eq!(receipt.timestamp, f.env.ledger().timestamp());
         assert_eq!(
             token::Client::new(&f.env, &f.vault).balance(&f.owner),
             s0 - f.intent.shares
@@ -255,7 +351,7 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
 }
 #[test]
 fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.min_receive = 100_000_000_000;
     authorize(&f, &i);
@@ -273,7 +369,7 @@ fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
 }
 #[test]
 fn missing_root_authority_fails_without_ledger_changes() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let before = f.env.to_snapshot().ledger;
     assert!(GuardClient::new(&f.env, &f.guard)
         .try_execute_exit(&f.intent)
@@ -282,7 +378,7 @@ fn missing_root_authority_fails_without_ledger_changes() {
 }
 #[test]
 fn replay_deadlines_vectors_and_donations() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     // Setup donations explicitly under owner transfer auth; never used during guard execution.
     for a in f
         .assets
@@ -339,7 +435,7 @@ fn replay_deadlines_vectors_and_donations() {
 
 #[test]
 fn signed_field_mutations_reject_and_do_not_write() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut cases = std::vec::Vec::new();
     let mut i = f.intent.clone();
     i.network_id = BytesN::from_array(&f.env, &[99; 32]);
@@ -395,7 +491,7 @@ fn signed_field_mutations_reject_and_do_not_write() {
 }
 #[test]
 fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.min_swap = vec![&f.env, 1i128, i128::MAX];
     authorize(&f, &i);
@@ -430,7 +526,7 @@ fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
 }
 #[test]
 fn runtime_code_pin_change_rejects_before_spending() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let hash = f.env.deployer().upload_contract_wasm(router::WASM);
     f.env.as_contract(&f.vault, || {
         f.env.deployer().update_current_contract_wasm(hash)
@@ -448,7 +544,7 @@ fn runtime_code_pin_change_rejects_before_spending() {
 #[test]
 fn cross_language_vectors_and_host_resource_observation() {
     use soroban_sdk::xdr::ToXdr;
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     authorize(&f, &f.intent);
     let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
     let resources = f.env.cost_estimate().resources();
@@ -472,7 +568,7 @@ fn cross_language_vectors_and_host_resource_observation() {
 
 #[test]
 fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.valid_before_ledger = 101;
     i.valid_before_time = 1001;
@@ -491,7 +587,7 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
             Error::Expired as u32
         )))
     );
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.valid_before_time = 1000;
     assert_eq!(
@@ -540,7 +636,7 @@ impl AuthorizationProbe {
 }
 #[test]
 fn nested_transfer_authorization_rejects_wrong_amount_and_token() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let probe = f.env.register(AuthorizationProbe, ());
     let input = f.assets.get(0).unwrap();
     let pair = f
@@ -612,7 +708,7 @@ enum RouterFixtureKey {
 #[test]
 fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state() {
     for case in 0..6 {
-        let f = fixture(false, false);
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         let mut assets = vault::Client::new(&f.env, &f.vault).get_assets();
         let mut first = assets.get(0).unwrap();
         f.env.as_contract(&f.vault, || match case {
@@ -681,7 +777,7 @@ fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state()
 #[test]
 fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
     for case in 0..5 {
-        let f = fixture(false, false);
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         if case == 0 {
             f.env.as_contract(&f.profile.router.address, || {
                 f.env
@@ -725,7 +821,7 @@ fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
 #[test]
 fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
     for token_key in [0u32, 1u32] {
-        let f = fixture(false, false);
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         let address = f
             .profile
             .assets
@@ -755,5 +851,3 @@ fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
         );
     }
 }
-
-mod migrations;
