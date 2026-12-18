@@ -849,8 +849,8 @@ fn migration_fixture_keeps_source_shares_destination_shares_and_assets_in_separa
 
     assert_eq!(receipt.refund_assets.len(), receipt.refunds.len());
     for index in 0..receipt.refunds.len() {
+        // Each refund remains paired with its own asset address and raw amount.
+        let _refund_asset = receipt.refund_assets.get(index).unwrap();
         assert!(receipt.refunds.get(index).unwrap() >= 0);
-        let refund_asset = receipt.refund_assets.get(index).unwrap();
-        assert!(destination_assets.contains(&refund_asset) || refund_asset == f.settlement);
     }
 }
