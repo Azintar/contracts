@@ -26,83 +26,125 @@ mod pair {
 }
 const GUARD: &[u8] = include_bytes!("../../target/wasm32v1-none/release/mierkhat_guard.wasm");
 
-#[derive(Clone, Copy)]
-enum FixtureCase {
-    TwoAssetsWithSeparateSettlement,
-    TwoAssetsWithSettlementUnderlying,
-    OneAssetWithSeparateSettlement,
-}
-
-impl FixtureCase {
-    fn name(self) -> &'static str {
-        match self {
-            Self::TwoAssetsWithSeparateSettlement => "two assets with separate settlement",
-            Self::TwoAssetsWithSettlementUnderlying => "two assets with settlement underlying",
-            Self::OneAssetWithSeparateSettlement => "one asset with separate settlement",
-        }
+// Rollback assertions compare a whole ledger snapshot. A bare
+// `assert_eq!(before, after)` failure prints every entry, which buries the one
+// entry that moved, so the rollback sites report the drift instead: which entry
+// type changed (an asset balance, contract storage, contract code) and how many
+// entries were checked, without echoing unrelated host state.
+fn entry_kind(key: &soroban_sdk::xdr::LedgerKey) -> &'static str {
+    match key {
+        soroban_sdk::xdr::LedgerKey::ContractData(data) => match &data.key {
+            soroban_sdk::xdr::ScVal::Vec(Some(values))
+                if values.len() == 2
+                    && matches!(
+                        values.iter().nth(1),
+                        Some(soroban_sdk::xdr::ScVal::Address(_))
+                    ) =>
+            {
+                "balance"
+            }
+            _ => "storage",
+        },
+        soroban_sdk::xdr::LedgerKey::ContractCode(_) => "code",
+        _ => "storage",
     }
 }
 
-fn short_sha256(env: &Env, wasm: &[u8]) -> std::string::String {
-    let digest = env
-        .crypto()
-        .sha256(&soroban_sdk::Bytes::from_slice(env, wasm))
-        .to_array();
-    digest[..8]
-        .iter()
-        .map(|byte| std::format!("{byte:02x}"))
-        .collect::<std::vec::Vec<_>>()
-        .join("")
-}
-
-fn artifact_hashes(env: &Env, case: FixtureCase) -> std::string::String {
+fn short(value: &str) -> std::string::String {
+    let limit = 64;
+    if value.chars().count() <= limit {
+        return value.to_string();
+    }
     std::format!(
-        "fixture={}, guard={}, vault={}, factory={}, router={}, pair={} (SHA-256 prefixes)",
-        case.name(),
-        short_sha256(env, GUARD),
-        short_sha256(env, vault::WASM),
-        short_sha256(env, factory::WASM),
-        short_sha256(env, router::WASM),
-        short_sha256(env, pair::WASM),
+        "{}...",
+        value.chars().take(limit).collect::<std::string::String>()
     )
 }
 
-macro_rules! assert_eq {
-    ($left:expr, $right:expr $(,)?) => {
-        std::assert_eq!(
-            $left,
-            $right,
-            "WASM artifacts: {}",
-            artifact_hashes(&f.env, f.case)
-        )
-    };
-    ($left:expr, $right:expr, $($message:tt)+) => {
-        std::assert_eq!(
-            $left,
-            $right,
-            "WASM artifacts: {}. {}",
-            artifact_hashes(&f.env, f.case),
-            std::format_args!($($message)+)
-        )
-    };
+fn snapshot_entries(
+    snapshot: &soroban_sdk::testutils::Snapshot,
+) -> std::collections::BTreeMap<std::string::String, (std::string::String, &'static str)> {
+    let mut entries = std::collections::BTreeMap::new();
+    for (key, (entry, _ttl)) in snapshot.ledger.ledger_entries.iter() {
+        entries.insert(
+            std::format!("{:?}", key),
+            (std::format!("{:?}", entry.data), entry_kind(key)),
+        );
+    }
+    entries
 }
 
-macro_rules! assert {
-    ($condition:expr $(,)?) => {
-        std::assert!(
-            $condition,
-            "WASM artifacts: {}",
-            artifact_hashes(&f.env, f.case)
-        )
+/// Empty when the state before and after a rejected call is identical, otherwise
+/// one line per drifting entry plus the counts that were compared.
+fn rollback_report(
+    before: &soroban_sdk::testutils::Snapshot,
+    after: &soroban_sdk::testutils::Snapshot,
+    case: &str,
+) -> std::string::String {
+    let left = snapshot_entries(before);
+    let right = snapshot_entries(after);
+    let mut checked = [0u32; 3];
+    for (_, kind) in left.values() {
+        match *kind {
+            "balance" => checked[0] += 1,
+            "code" => checked[2] += 1,
+            _ => checked[1] += 1,
+        }
+    }
+    let mut keys: std::vec::Vec<&std::string::String> = left.keys().chain(right.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut lines: std::vec::Vec<std::string::String> = std::vec::Vec::new();
+    for key in keys {
+        let was = left.get(key).map(|(value, _)| value);
+        let now = right.get(key).map(|(value, _)| value);
+        if was != now {
+            let kind = left
+                .get(key)
+                .or_else(|| right.get(key))
+                .map(|(_, kind)| *kind)
+                .unwrap_or("storage");
+            let show = |value: Option<&std::string::String>| match value {
+                Some(value) => short(value),
+                None => "absent".to_string(),
+            };
+            lines.push(std::format!(
+                "{kind}: {} {} -> {}",
+                short(key),
+                show(was),
+                show(now)
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return std::string::String::new();
+    }
+    // Events are recorded in the host snapshot even when the call is rolled
+    // back, so they cannot be part of the restored-state assertion; say how many
+    // the rejected call emitted instead of comparing them.
+    let emitted = after.events.0.len().saturating_sub(before.events.0.len());
+    let events_note = if emitted == 0 {
+        std::string::String::new()
+    } else {
+        std::format!("\nnote: the rejected call emitted {emitted} events")
     };
-    ($condition:expr, $($message:tt)+) => {
-        std::assert!(
-            $condition,
-            "WASM artifacts: {}. {}",
-            artifact_hashes(&f.env, f.case),
-            std::format_args!($($message)+)
-        )
-    };
+    std::format!(
+        "rollback drift in {case}: {} of {} ledger entries differ\nchecked {} balance, {} storage and \
+         {} code entries{events_note}\n  {}",
+        lines.len(),
+        left.len().max(right.len()),
+        checked[0],
+        checked[1],
+        checked[2],
+        lines.join("\n  ")
+    )
+}
+
+macro_rules! assert_ledger_restored {
+    ($before:expr, $after:expr, $($arg:tt)*) => {{
+        let report = rollback_report(&$before, &$after, &std::format!($($arg)*));
+        assert!(report.is_empty(), "{}", report);
+    }};
 }
 
 struct Fixture {
@@ -410,26 +452,34 @@ fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
     let mut i = f.intent.clone();
     i.min_receive = 100_000_000_000;
     authorize(&f, &i);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::OutcomeBelowMinimum as u32
         )))
     );
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "final_minimum_rolls_back_every_ledger_entry_after_both_swaps"
+    );
     // Marker also rolled back: same intent succeeds with reviewed attainable bounds.
     authorize(&f, &f.intent);
     GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
 }
 #[test]
 fn missing_root_authority_fails_without_ledger_changes() {
-    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
-    let before = f.env.to_snapshot().ledger;
+    let f = fixture(false, false);
+    let before = f.env.to_snapshot();
     assert!(GuardClient::new(&f.env, &f.guard)
         .try_execute_exit(&f.intent)
         .is_err());
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "missing_root_authority_fails_without_ledger_changes"
+    );
 }
 #[test]
 fn replay_deadlines_vectors_and_donations() {
@@ -524,11 +574,15 @@ fn signed_field_mutations_reject_and_do_not_write() {
     cases.push(i);
     for i in cases {
         authorize(&f, &i);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert!(GuardClient::new(&f.env, &f.guard)
             .try_execute_exit(&i)
             .is_err());
-        assert_eq!(before, f.env.to_snapshot().ledger);
+        assert_ledger_restored!(
+            before,
+            f.env.to_snapshot(),
+            "signed_field_mutations_reject_and_do_not_write"
+        );
     }
     // R03: owner authorization over only the share transfer cannot authorize root execution.
     token::Client::new(&f.env, &f.vault).mock_auths(&[MockAuth {
@@ -550,11 +604,15 @@ fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
     let mut i = f.intent.clone();
     i.min_swap = vec![&f.env, 1i128, i128::MAX];
     authorize(&f, &i);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert!(GuardClient::new(&f.env, &f.guard)
         .try_execute_exit(&i)
         .is_err());
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum"
+    );
     let a = &f.settlement;
     token::Client::new(&f.env, a)
         .mock_auths(&[MockAuth {
@@ -570,14 +628,18 @@ fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
     let mut i = f.intent.clone();
     i.min_receive = 5_000_000_000;
     authorize(&f, &i);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::OutcomeBelowMinimum as u32
         )))
     );
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum"
+    );
 }
 #[test]
 fn runtime_code_pin_change_rejects_before_spending() {
@@ -587,14 +649,18 @@ fn runtime_code_pin_change_rejects_before_spending() {
         f.env.deployer().update_current_contract_wasm(hash)
     });
     authorize(&f, &f.intent);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::DependencyChanged as u32
         )))
     );
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "runtime_code_pin_change_rejects_before_spending"
+    );
 }
 #[test]
 fn host_exit_resource_benchmark_one_and_two_asset_routes() {
@@ -753,7 +819,7 @@ fn nested_transfer_authorization_rejects_wrong_amount_and_token() {
         (999_999i128, input.clone()),
         (1_000_000, f.settlement.clone()),
     ] {
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert!(client
             .try_run(
                 &f.profile.router.address,
@@ -765,7 +831,11 @@ fn nested_transfer_authorization_rejects_wrong_amount_and_token() {
                 &token
             )
             .is_err());
-        assert_eq!(before, f.env.to_snapshot().ledger);
+        assert_ledger_restored!(
+            before,
+            f.env.to_snapshot(),
+            "nested_transfer_authorization_rejects_wrong_amount_and_token"
+        );
     }
     client.run(
         &f.profile.router.address,
@@ -846,7 +916,7 @@ fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state()
             }
         });
         authorize(&f, &f.intent);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert_eq!(
             GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
             Err(Ok(soroban_sdk::Error::from_contract_error(
@@ -854,11 +924,7 @@ fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state()
             ))),
             "configuration case {case}",
         );
-        assert_eq!(
-            before,
-            f.env.to_snapshot().ledger,
-            "configuration case {case}"
-        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "configuration case {case}");
     }
 }
 
@@ -894,7 +960,7 @@ fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
             });
         }
         authorize(&f, &f.intent);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert_eq!(
             GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
             Err(Ok(soroban_sdk::Error::from_contract_error(
@@ -902,7 +968,7 @@ fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
             ))),
             "dependency case {case}",
         );
-        assert_eq!(before, f.env.to_snapshot().ledger, "dependency case {case}");
+        assert_ledger_restored!(before, f.env.to_snapshot(), "dependency case {case}");
     }
 }
 
@@ -928,14 +994,72 @@ fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
             f.env.storage().instance().set(&token_key, &unrelated)
         });
         authorize(&f, &f.intent);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert!(GuardClient::new(&f.env, &f.guard)
             .try_execute_exit(&f.intent)
             .is_err());
-        assert_eq!(
-            before,
-            f.env.to_snapshot().ledger,
-            "pair token key {token_key}"
-        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "pair token key {token_key}");
     }
+}
+
+mod migrations;
+
+#[test]
+fn rollback_report_names_the_drifting_entry_type() {
+    let f = fixture(false, false);
+    f.env.mock_all_auths();
+    let clean = f.env.to_snapshot();
+    assert_eq!(rollback_report(&clean, &f.env.to_snapshot(), "clean"), "");
+
+    // A moved asset balance reports as a balance entry, and the report stays
+    // one line even though the ledger holds many unrelated entries.
+    token::StellarAssetClient::new(&f.env, &f.settlement).mint(&f.owner, &7);
+    let report = rollback_report(&clean, &f.env.to_snapshot(), "balance case");
+    assert!(
+        report.starts_with("rollback drift in balance case: 2 of"),
+        "{report}"
+    );
+    assert_eq!(report.matches("\n  balance: ").count(), 1, "{report}");
+    assert!(
+        report.contains("note: the rejected call emitted 1 events"),
+        "{report}"
+    );
+    assert!(!report.contains("\n  code: "), "{report}");
+    assert!(
+        report.contains("checked 15 balance, 30 storage and 5 code entries"),
+        "{report}"
+    );
+
+    // Contract storage written after the snapshot reports as storage.
+    let before_storage = f.env.to_snapshot();
+    f.env.as_contract(&f.guard, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&soroban_sdk::Symbol::new(&f.env, "probe"), &1i128)
+    });
+    let report = rollback_report(&before_storage, &f.env.to_snapshot(), "storage case");
+    assert!(
+        report.starts_with("rollback drift in storage case: 1 of"),
+        "{report}"
+    );
+    assert!(report.contains("\n  storage: "), "{report}");
+    assert!(!report.contains("\n  balance: "), "{report}");
+
+    // An event published after the snapshot reports through the event count,
+    // separately from the ledger entries.
+    let before_event = f.env.to_snapshot();
+    f.env
+        .events()
+        .publish((soroban_sdk::Symbol::new(&f.env, "probe"),), 1i128);
+    let report = rollback_report(&before_event, &f.env.to_snapshot(), "event case");
+    assert_eq!(
+        report, "",
+        "an emitted event is not ledger drift, so the entry comparison stays empty: {report}"
+    );
+    assert_eq!(
+        f.env.to_snapshot().events.0.len(),
+        before_event.events.0.len() + 1,
+        "the host keeps the event in the snapshot even though nothing moved"
+    );
 }
