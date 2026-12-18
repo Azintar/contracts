@@ -30,6 +30,22 @@ The restore confirmed while target entries were live; it does not prove an archi
 - [Signed migration rollback](../evidence/testnet-migration-rollback.json): destination minimum error 1012 and equality of all 31 non-account footprint values.
 - [Migration resource headroom](../evidence/testnet-migration-resources.json): both committed routes against current protocol limits, all ten measured limits with at least 20 percent headroom.
 
+## Offline consistency checks for migration evidence
+
+These commands read the committed files only. A pass means the public record is complete and self-consistent, not that a fresh live run succeeded or would succeed. None of them rewrites a record; to check another copy, pass `--file`.
+
+| Command | What must hold |
+| --- | --- |
+| `python3 -B scripts/check_migration_routes.py` | Each row has a distinct epoch, guard, profile hash and (source, destination) pair matching the expected route; the profile hash recomputes from the recorded fields; the executable digest and contract ID match the upload and deployment return values. Rows with missing transaction references are listed by epoch. |
+| `python3 -B scripts/check_rollback_evidence.py` | The record matches [migration-rollback.schema.json](schemas/migration-rollback.schema.json); source, destination and guard entries are in the footprint; the only footprint key without a `before` value is the replay marker; both digests match the captured entries; the status is exactly error 1012. |
+| `python3 -B scripts/check_resource_headroom.py` | Each row takes `used` from one basis and `limit` from the matching network setting; `headroomPercent`, `passes` and the summary flag follow from them. |
+
+Resource bases: `instructions`, `diskReadBytes`, `writeBytes`, `footprintEntries` and `writeEntries` use declared resources, which is what the transaction limit applies to. `memoryBytes`, `largestDataKeyBytes` and `largestDataEntryBytes` use measured metrics. `eventsAndReturnBytes` can only be bounded below by the measured event bytes, and `transactionBytes` has no second recorded value to compare against. The summary flag name says "measured", but its rows include declared values as listed here.
+
+The rollback record stores `before` values and a single `afterDigest`, not the `after` values, so equality after the failure rests on that digest.
+
+Failing cases are synthetic in-memory copies of the public files. Run them with `python3 -B -m unittest discover -s scripts -p "test_*.py"`, or one file at a time with `-p test_migration_routes.py`, `test_rollback_evidence.py` or `test_resource_headroom.py`.
+
 ## Reproducing a read-only historical receipt check
 
 You can verify a historical observation **without a wallet, funding, or uploading a signed envelope** by comparing four fields from the checked-in JSON records against read-only Horizon or Soroban RPC responses:
