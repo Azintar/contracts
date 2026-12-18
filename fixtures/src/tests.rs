@@ -445,6 +445,46 @@ fn runtime_code_pin_change_rejects_before_spending() {
     );
     assert_eq!(before, f.env.to_snapshot().ledger);
 }
+/// Metadata that says which generator, toolchain and scope produced a host observation.
+fn provenance(env: &Env, route_assets: u32) -> std::string::String {
+    let rustc = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+        .expect("rustc --version")
+        .stdout;
+    let rustc = std::string::String::from_utf8(rustc).unwrap();
+    let rustc = rustc.split_whitespace().nth(1).expect("rustc version");
+    let soroban_sdk = include_str!("../../Cargo.lock")
+        .split("[[package]]")
+        .find(|package| package.lines().any(|line| line == "name = \"soroban-sdk\""))
+        .and_then(|package| {
+            package
+                .lines()
+                .find_map(|line| line.strip_prefix("version = "))
+        })
+        .expect("soroban-sdk version in Cargo.lock")
+        .trim_matches('"');
+    let guard: std::string::String = env
+        .crypto()
+        .sha256(&soroban_sdk::Bytes::from_slice(env, GUARD))
+        .to_array()
+        .iter()
+        .map(|b| std::format!("{b:02x}"))
+        .collect();
+    std::format!(
+        r#"{{
+    "schema": 1,
+    "generator": "fixtures/src/tests.rs::cross_language_vectors_and_host_resource_observation",
+    "toolchain": {{ "rustc": "{rustc}", "soroban_sdk": "{soroban_sdk}" }},
+    "fixture_scope": {{
+      "execution": "soroban host with mocked owner authorization",
+      "signed_ledger_transaction": false,
+      "route_assets": {route_assets},
+      "guard_wasm_sha256": "{guard}"
+    }}
+  }}"#
+    )
+}
 #[test]
 fn cross_language_vectors_and_host_resource_observation() {
     use soroban_sdk::xdr::ToXdr;
@@ -458,8 +498,9 @@ fn cross_language_vectors_and_host_resource_observation() {
     let profile = hex(f.profile.to_xdr(&f.env));
     let intent = hex(f.intent.to_xdr(&f.env));
     let receipt = hex(receipt.to_xdr(&f.env));
+    let provenance = provenance(&f.env, f.profile.assets.len());
     let regenerate = std::env::var("MIERKHAT_REGENERATE_HOST_FIXTURE").as_deref() == Ok("1");
-    let output=std::format!("{{\n  \"kind\": \"strict owner mock host fixture, not a signed ledger transaction\",\n  \"profile_xdr_hex\": \"{}\",\n  \"intent_xdr_hex\": \"{}\",\n  \"receipt_xdr_hex\": \"{}\",\n  \"resources_debug\": \"{:?}\"\n}}\n",profile,intent,receipt,resources);
+    let output=std::format!("{{\n  \"kind\": \"strict owner mock host fixture, not a signed ledger transaction\",\n  \"profile_xdr_hex\": \"{}\",\n  \"intent_xdr_hex\": \"{}\",\n  \"receipt_xdr_hex\": \"{}\",\n  \"resources_debug\": \"{:?}\",\n  \"provenance\": {}\n}}\n",profile,intent,receipt,resources,provenance);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let path = if regenerate {
         root.join("evidence/host-fixture.json")
