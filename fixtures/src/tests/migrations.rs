@@ -1,6 +1,6 @@
 use super::*;
-use mierkhat_migration::{MigrationClient, MigrationIntent, MigrationProfile};
-use soroban_sdk::{vec, TryFromVal, Val};
+use mierkhat_migration::{MigrationClient, MigrationIntent, MigrationProfile, MigrationReceipt};
+use soroban_sdk::{testutils::Events as _, vec, xdr, Symbol, TryFromVal, Val};
 const MIGRATION: &[u8] =
     include_bytes!("../../../target/wasm32v1-none/release/mierkhat_migration.wasm");
 
@@ -190,6 +190,61 @@ fn partial_migrations_preserve_remainders_and_refund_every_asset() {
         assert!(MigrationClient::new(e, &guard)
             .try_execute_migration(&draft)
             .is_err());
+    }
+}
+fn contract_id(e: &Env, address: &Address) -> xdr::ContractId {
+    let value: Val = address.clone().into_val(e);
+    match xdr::ScVal::try_from_val(e, &value).unwrap() {
+        xdr::ScVal::Address(xdr::ScAddress::Contract(id)) => id,
+        _ => panic!("expected a contract address"),
+    }
+}
+
+#[test]
+fn success_publishes_one_migration_event_from_the_trusted_emitter_matching_the_receipt() {
+    for multi in [false, true] {
+        let (f, destination, guard, draft) = setup(multi);
+        let e = &f.env;
+        auth(&f, &guard, &draft);
+        let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+        let events = e.events().all();
+        let guard_id = contract_id(e, &guard);
+        let source_id = contract_id(e, &f.vault);
+        let destination_id = contract_id(e, &destination);
+        let migrate_topic: xdr::ScVal = Symbol::new(e, "migrate_v1").into();
+        let mut migration_events = std::vec::Vec::new();
+        let mut upstream_events = 0u32;
+        for event in events.events() {
+            // Upstream vault events stay separate from the migration event.
+            if event.contract_id == Some(source_id.clone())
+                || event.contract_id == Some(destination_id.clone())
+            {
+                upstream_events += 1;
+            }
+            let xdr::ContractEventBody::V0(body) = &event.body;
+            if event.contract_id == Some(guard_id.clone())
+                && body.topics.len() == 1
+                && body.topics.first() == Some(&migrate_topic)
+            {
+                migration_events.push(event);
+            }
+        }
+        assert!(upstream_events > 0, "expected upstream vault events");
+        assert_eq!(migration_events.len(), 1);
+        let event = migration_events.get(0).unwrap();
+        assert_eq!(event.contract_id, Some(guard_id));
+        let xdr::ContractEventBody::V0(body) = &event.body;
+        let event_receipt = MigrationReceipt::try_from_val(e, &body.data).unwrap();
+        assert_eq!(event_receipt, receipt);
+        assert_eq!(event_receipt.intent_id, receipt.intent_id);
+        assert_eq!(event_receipt.intent_id, draft.exit.intent_id);
+        assert_eq!(event_receipt.intent_hash, receipt.intent_hash);
+        assert_eq!(event_receipt.profile_hash, receipt.profile_hash);
+        assert_eq!(event_receipt.profile_hash, draft.exit.profile_hash);
+        assert_eq!(event_receipt.owner, receipt.owner);
+        assert_eq!(event_receipt.owner, f.owner);
+        assert_eq!(event_receipt.destination, receipt.destination);
+        assert_eq!(event_receipt.destination, destination);
     }
 }
 #[test]
