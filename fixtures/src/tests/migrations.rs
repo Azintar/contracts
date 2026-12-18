@@ -1,6 +1,7 @@
 use super::*;
 use mierkhat_migration::{MigrationClient, MigrationIntent, MigrationProfile};
-use soroban_sdk::{vec, TryFromVal, Val};
+use soroban_sdk::testutils::{storage::Temporary, Events};
+use soroban_sdk::{vec, Symbol, TryFromVal, Val};
 const MIGRATION: &[u8] =
     include_bytes!("../../../target/wasm32v1-none/release/mierkhat_migration.wasm");
 
@@ -192,6 +193,125 @@ fn partial_migrations_preserve_remainders_and_refund_every_asset() {
             .is_err());
     }
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct MigrationFixtureState {
+    source_shares: i128,
+    destination_shares: i128,
+    owner_assets: std::vec::Vec<i128>,
+    guard_assets: std::vec::Vec<i128>,
+}
+
+fn tracked_tokens(f: &Fixture, destination: &Address) -> std::vec::Vec<Address> {
+    let mut candidates = std::vec![
+        f.vault.clone(),
+        destination.clone(),
+        f.settlement.clone(),
+    ];
+    for asset in f.assets.iter() {
+        candidates.push(asset);
+    }
+    for set in vault::Client::new(&f.env, destination)
+        .get_assets()
+        .iter()
+    {
+        candidates.push(set.address);
+    }
+    let mut tokens = std::vec::Vec::new();
+    for token_address in candidates {
+        if !tokens.contains(&token_address) {
+            tokens.push(token_address);
+        }
+    }
+    tokens
+}
+
+fn fixture_state(
+    f: &Fixture,
+    destination: &Address,
+    guard: &Address,
+) -> MigrationFixtureState {
+    let e = &f.env;
+    let tokens = tracked_tokens(f, destination);
+    MigrationFixtureState {
+        source_shares: token::Client::new(e, &f.vault).balance(&f.owner),
+        destination_shares: token::Client::new(e, destination).balance(&f.owner),
+        owner_assets: tokens
+            .iter()
+            .map(|asset| token::Client::new(e, asset).balance(&f.owner))
+            .collect(),
+        guard_assets: tokens
+            .iter()
+            .map(|asset| token::Client::new(e, asset).balance(guard))
+            .collect(),
+    }
+}
+
+fn intent_reserved(f: &Fixture, guard: &Address, draft: &MigrationIntent) -> bool {
+    f.env.as_contract(guard, || {
+        f.env.storage().temporary().has(&mierkhat_migration::Key::Used(
+            draft.exit.owner.clone(),
+            draft.exit.intent_id.clone(),
+        ))
+    })
+}
+
+fn migration_event_count(f: &Fixture, guard: &Address) -> usize {
+    let topic = Symbol::new(&f.env, "migrate_v1");
+    f.env
+        .events()
+        .all()
+        .iter()
+        .filter(|(contract, topics, _)| {
+            contract == guard
+                && topics
+                    .get(0)
+                    .and_then(|value| Symbol::try_from_val(&f.env, &value).ok())
+                    == Some(topic.clone())
+        })
+        .count()
+}
+
+#[test]
+fn failed_migration_leaves_original_intent_balances_and_receipt_unconsumed() {
+    let (f, destination, guard, original) = setup(true);
+    let baseline = fixture_state(&f, &destination, &guard);
+    let mut failing = original.clone();
+    // Bound the failure to the fixture's destination state: unreachable signed minimum.
+    failing.min_destination_shares = baseline.destination_shares + 1;
+    auth(&f, &guard, &failing);
+    let ledger_before = f.env.to_snapshot().ledger;
+    let events_before = migration_event_count(&f, &guard);
+
+    let failure = MigrationClient::new(&f.env, &guard).try_execute_migration(&failing);
+    assert_eq!(
+        failure,
+        Err(Ok(soroban_sdk::Error::from_contract_error(1012)))
+    );
+    let rollback_evidence = f.env.to_snapshot().ledger;
+    assert_eq!(ledger_before, rollback_evidence);
+    assert_eq!(baseline, fixture_state(&f, &destination, &guard));
+    assert!(!intent_reserved(&f, &guard, &failing));
+    assert_eq!(events_before, migration_event_count(&f, &guard));
+
+    // The original intent is untouched and still executable on this fixture.
+    auth(&f, &guard, &original);
+    let receipt = MigrationClient::new(&f.env, &guard).execute_migration(&original);
+    let committed_state = fixture_state(&f, &destination, &guard);
+    assert_eq!(receipt.intent_id, original.exit.intent_id);
+    assert_eq!(receipt.shares_spent, original.exit.shares);
+    assert_eq!(
+        committed_state.source_shares,
+        baseline.source_shares - original.exit.shares
+    );
+    assert_eq!(
+        committed_state.destination_shares,
+        baseline.destination_shares + receipt.destination_shares
+    );
+    assert_eq!(committed_state.guard_assets, baseline.guard_assets);
+    assert!(intent_reserved(&f, &guard, &original));
+    assert_eq!(events_before + 1, migration_event_count(&f, &guard));
+}
+
 #[test]
 fn destination_minimum_failure_reverts_every_ledger_entry() {
     let (f, _, guard, mut draft) = setup(true);
