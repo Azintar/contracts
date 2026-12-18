@@ -32,21 +32,18 @@ The restore confirmed while target entries were live; it does not prove an archi
 - [Signed migration rollback](../evidence/testnet-migration-rollback.json): destination minimum error 1012 and equality of all 31 non-account footprint values.
 - [Migration resource headroom](../evidence/testnet-migration-resources.json): both committed routes against current protocol limits, all ten measured limits with at least 20 percent headroom.
 
-## Offline consistency checks for migration evidence
+## Evidence status report
 
-These commands read the committed files only. A pass means the public record is complete and self-consistent, not that a fresh live run succeeded or would succeed. None of them rewrites a record; to check another copy, pass `--file`.
+An artifact's presence does not establish a fresh, successful live run. `scripts/evidence_status.py` derives a read-only report from the checked-in records and never writes to `evidence/`:
 
-| Command | What must hold |
-| --- | --- |
-| `python3 -B scripts/check_migration_routes.py` | Each row has a distinct epoch, guard, profile hash and (source, destination) pair matching the expected route; the profile hash recomputes from the recorded fields; the executable digest and contract ID match the upload and deployment return values. Rows with missing transaction references are listed by epoch. |
-| `python3 -B scripts/check_rollback_evidence.py` | The record matches [migration-rollback.schema.json](schemas/migration-rollback.schema.json); source, destination and guard entries are in the footprint; the only footprint key without a `before` value is the replay marker; both digests match the captured entries; the status is exactly error 1012. |
-| `python3 -B scripts/check_resource_headroom.py` | Each row takes `used` from one basis and `limit` from the matching network setting; `headroomPercent`, `passes` and the summary flag follow from them. |
+```sh
+python3 scripts/evidence_status.py --reference-date 2026-12-17 [--max-age-days 30] [--format json] [files...]
+```
 
-Resource bases: `instructions`, `diskReadBytes`, `writeBytes`, `footprintEntries` and `writeEntries` use declared resources, which is what the transaction limit applies to. `memoryBytes`, `largestDataKeyBytes` and `largestDataEntryBytes` use measured metrics. `eventsAndReturnBytes` can only be bounded below by the measured event bytes, and `transactionBytes` has no second recorded value to compare against. The summary flag name says "measured", but its rows include declared values as listed here.
-
-The rollback record stores `before` values and a single `afterDigest`, not the `after` values, so equality after the failure rests on that digest.
-
-Failing cases are synthetic in-memory copies of the public files. Run them with `python3 -B -m unittest discover -s scripts -p "test_*.py"`, or one file at a time with `-p test_migration_routes.py`, `test_rollback_evidence.py` or `test_resource_headroom.py`.
+- **Evidence levels** (journey and exit-tools records): `wallet_observation` (no transaction hash), `submitted_hash` (valid hash, no outcome), `verified_outcome` (matching hash, `succeeded`/`SUCCESS`, ledger; a guarded receipt must also carry the same ledger, owner and intent hash) and `inconsistent` (listed with the failed check).
+- **Advisory versus signed:** readiness, plan, watch, watch review and shared migration review sections are read-only checks. Only a confirmed guarded operation with a verified receipt is counted as a receipt.
+- **Identity change:** `freighter-migration-identity-change.json` is categorized `wallet_cancellation_observation`. It is never a migration receipt; a record that lacks the switch/zero-submission assertions or carries transaction data is `incomplete_or_inconsistent`.
+- **Freshness:** `--reference-date` is required (no wall clock). A record whose latest timestamp is within `--max-age-days` (default 30) is `recent`, otherwise `historical`; `recent` is not proof of a live run. Exact hashes and ledgers are echoed unchanged.
 
 ## Reproducing a read-only historical receipt check
 
