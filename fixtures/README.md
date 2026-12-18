@@ -34,12 +34,4 @@ cargo test -p mierkhat-fixtures --locked
 - **Normal path (artifacts present)**: Runs 19 integration tests (14 withdrawal cases in `src/tests.rs` + 5 migration cases in `src/tests/migrations.rs`) and prints `test result: ok. 19 passed; 0 failed`.
 - **Missing-artifact error path (fresh checkout without `artifacts/*.wasm`)**: Running `cargo test -p mierkhat-fixtures --locked` before `./scripts/build-upstream.py` and `./scripts/build-guard.sh` fails at compile time inside `soroban_sdk::contractimport!` / `include_bytes!` because `artifacts/defindex_vault.wasm` does not exist.
 
-## Host-only exit resource benchmark
-
-After building the fixture artifacts, reproduce the setup-versus-exit measurements for the one-asset/one-swap and two-asset/two-swap routes with:
-
-```bash
-cargo test -p mierkhat-fixtures host_exit_resource_benchmark_one_and_two_asset_routes -- --nocapture
-```
-
-The test writes `.tooling/host-exit-benchmark.json`. For each scenario, `deployment_and_setup_resources_debug` records the guard registration/constructor invocation, while `exit_invocation_resources_debug` records the guarded `execute_exit` and nested calls after resetting the host budget. Upstream mock deployments, liquidity, and vault-deposit setup are fixture preparation, not included in the guard setup measurement. The benchmark uses locally built fixture WASMs under Soroban's mock host. It is not a signed transaction and does not establish resource usage for the currently deployed executable. The benchmark does not change the guard's public entry points, authorization checks, or amount bounds.
+The `extend_life_refreshes_only_instance_storage` case checks repeated lifecycle calls against the embedded guard WASM in the Soroban host: it verifies instance TTL renewal, unchanged profile/hash, and an unchanged unrelated temporary entry. This is host-fixture evidence, not evidence about the currently deployed executable.
