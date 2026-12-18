@@ -30,6 +30,19 @@ The restore confirmed while target entries were live; it does not prove an archi
 - [Signed migration rollback](../evidence/testnet-migration-rollback.json): destination minimum error 1012 and equality of all 31 non-account footprint values.
 - [Migration resource headroom](../evidence/testnet-migration-resources.json): both committed routes against current protocol limits, all ten measured limits with at least 20 percent headroom.
 
+## Evidence status report
+
+An artifact's presence does not establish a fresh, successful live run. `scripts/evidence_status.py` derives a read-only report from the checked-in records and never writes to `evidence/`:
+
+```sh
+python3 scripts/evidence_status.py --reference-date 2026-12-17 [--max-age-days 30] [--format json] [files...]
+```
+
+- **Evidence levels** (journey and exit-tools records): `wallet_observation` (no transaction hash), `submitted_hash` (valid hash, no outcome), `verified_outcome` (matching hash, `succeeded`/`SUCCESS`, ledger; a guarded receipt must also carry the same ledger, owner and intent hash) and `inconsistent` (listed with the failed check).
+- **Advisory versus signed:** readiness, plan, watch, watch review and shared migration review sections are read-only checks. Only a confirmed guarded operation with a verified receipt is counted as a receipt.
+- **Identity change:** `freighter-migration-identity-change.json` is categorized `wallet_cancellation_observation`. It is never a migration receipt; a record that lacks the switch/zero-submission assertions or carries transaction data is `incomplete_or_inconsistent`.
+- **Freshness:** `--reference-date` is required (no wall clock). A record whose latest timestamp is within `--max-age-days` (default 30) is `recent`, otherwise `historical`; `recent` is not proof of a live run. Exact hashes and ledgers are echoed unchanged.
+
 ## Reproducing a read-only historical receipt check
 
 You can verify a historical observation **without a wallet, funding, or uploading a signed envelope** by comparing four fields from the checked-in JSON records against read-only Horizon or Soroban RPC responses:
