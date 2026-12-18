@@ -193,6 +193,68 @@ fn partial_migrations_preserve_remainders_and_refund_every_asset() {
     }
 }
 #[test]
+fn receipt_matches_destination_for_one_and_two_asset_destinations() {
+    for multi in [false, true] {
+        let (f, destination, guard, draft) = setup(multi);
+        let e = &f.env;
+        let profile = MigrationClient::new(e, &guard).profile();
+        assert_eq!(profile.destination.address, destination);
+        let mut tracked = Vec::new(e);
+        for asset in f.assets.iter() {
+            tracked.push_back(asset);
+        }
+        if !tracked.contains(&f.settlement) {
+            tracked.push_back(f.settlement.clone());
+        }
+        for route in profile.destination_assets.iter() {
+            if !tracked.contains(&route.asset) {
+                tracked.push_back(route.asset);
+            }
+        }
+        let owner_before: std::vec::Vec<i128> = tracked
+            .iter()
+            .map(|asset| token::Client::new(e, &asset).balance(&f.owner))
+            .collect();
+        let guard_before: std::vec::Vec<i128> = tracked
+            .iter()
+            .map(|asset| token::Client::new(e, &asset).balance(&guard))
+            .collect();
+        let shares_before = token::Client::new(e, &destination).balance(&f.owner);
+        auth(&f, &guard, &draft);
+        let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+        assert_eq!(receipt.destination, destination);
+        assert_eq!(receipt.owner, f.owner);
+        assert_eq!(receipt.shares_spent, draft.exit.shares);
+        assert_eq!(receipt.deposited.len(), draft.min_deposit.len());
+        assert_eq!(receipt.converted.len(), draft.convert_inputs.len());
+        assert_eq!(receipt.withdrawn.len(), draft.exit.min_withdraw.len());
+        assert_eq!(receipt.swapped_out.len(), draft.exit.min_swap.len());
+        assert_eq!(receipt.refund_assets, tracked);
+        assert_eq!(receipt.refunds.len(), tracked.len());
+        for i in 0..receipt.deposited.len() {
+            assert!(receipt.deposited.get(i).unwrap() >= draft.min_deposit.get(i).unwrap());
+        }
+        for (i, asset) in tracked.iter().enumerate() {
+            let refund = receipt.refunds.get(i as u32).unwrap();
+            assert!(refund >= 0);
+            assert_eq!(
+                token::Client::new(e, &asset).balance(&f.owner),
+                owner_before[i] + refund
+            );
+            assert_eq!(
+                token::Client::new(e, &asset).balance(&guard),
+                guard_before[i]
+            );
+        }
+        assert!(receipt.destination_shares > 0);
+        assert_eq!(
+            token::Client::new(e, &destination).balance(&f.owner),
+            shares_before + receipt.destination_shares
+        );
+    }
+}
+
+#[test]
 fn destination_minimum_failure_reverts_every_ledger_entry() {
     let (f, _, guard, mut draft) = setup(true);
     draft.min_destination_shares = 100_000_000_000_000;
